@@ -1,0 +1,17 @@
+.{
+    .name = .linux_zig,
+    .version = "7.4.0",
+    .fingerprint = 0x77df0b2dff1b554a,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .linux = .{
+            .url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz",
+            .hash = "N-V-__8AAOrUBWQM3Jm--pclvLDxLt3_EGapVCfqAyo9twe-",
+        },
+        .elfutils = .{
+            .url = "git+https://sourceware.org/git/elfutils.git?ref=elfutils-0.195#302252356da5475670ac5b10dadd091c59689425",
+            .hash = "N-V-__8AAITBKgHn9V6Yrny_YYYx50hPNxPxriP6n8u6JCjl",
+        },
+    },
+    .paths = .{""},
+}
