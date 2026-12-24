@@ -24,6 +24,7 @@ pub fn build(b: *Build) void {
         "Sun Dec 20 00:00:00 UTC 2026";
     const user = b.option([]const u8, "user", "Name for LINUX_COMPILE_BY") orelse "zig";
     const host = b.option([]const u8, "host", "Name for LINUX_COMPILE_HOST") orelse "zig";
+    const qemu = b.option([]const u8, "qemu", "Use this QEMU for `zig build run` instead of building one");
     const append = b.option([]const u8, "append", "Extra kernel command line for `zig build run`") orelse "";
 
     const io = b.graph.io;
@@ -114,7 +115,7 @@ pub fn build(b: *Build) void {
             if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
     }
 
-    k.addRunStep(image, append);
+    k.addRunStep(image, qemu, append);
 }
 
 /// Sources and headers produced by the rules in `Kernel.generate`.
@@ -1184,7 +1185,7 @@ const Kernel = struct {
 
     // ----------------------------------------------------------------- running
 
-    fn addRunStep(k: *Kernel, image: Image, append: []const u8) void {
+    fn addRunStep(k: *Kernel, image: Image, qemu_path: ?[]const u8, append: []const u8) void {
         const b = k.b;
         const init_exe = b.addExecutable(.{
             .name = "init",
@@ -1204,13 +1205,23 @@ const Kernel = struct {
         cpio.addFileArg(list_file);
         cpio.addFileInput(init_exe.getEmittedBin());
 
-        const qemu = b.addSystemCommand(&.{ "qemu-system-x86_64", "-nographic", "-no-reboot", "-m", "512", "-smp", "2" });
+        // A build of its own, so that only running the kernel downloads QEMU.
+        const qemu_dir = b.root.join(b.allocator, "qemu") catch @panic("OOM");
+        const build_qemu = b.addSystemCommand(&.{ b.graph.zig_exe, "build" });
+        build_qemu.setName("build QEMU");
+        build_qemu.setCwd(b.path("qemu"));
+        build_qemu.has_side_effects = true; // It has its own cache.
+        build_qemu.stdio = .inherit;
+        b.step("qemu", "Build QEMU into qemu/zig-out").dependOn(&build_qemu.step);
+
+        const qemu = b.addSystemCommand(&.{ qemu_path orelse b.fmt("{f}/zig-out/bin/qemu-system-x86_64", .{qemu_dir}), "-nographic", "-no-reboot", "-m", "512", "-smp", "2" });
         qemu.addArgs(&.{ "-machine", "q35,accel=kvm:tcg", "-cpu", "max", "-kernel" });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
         qemu.addFileArg(initrd);
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
-        b.step("run", "Boot the kernel in QEMU with a minimal init").dependOn(&qemu.step);
+        if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
+        b.step("run", "Boot the kernel in QEMU into a small shell").dependOn(&qemu.step);
     }
 };
