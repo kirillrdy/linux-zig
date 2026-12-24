@@ -33,7 +33,7 @@ const commands = [_]Command{
     .{ .name = "uname", .usage = "print the kernel version", .run = uname },
     .{ .name = "uptime", .usage = "time since boot and memory use", .run = uptime },
     .{ .name = "dmesg", .usage = "print the kernel log", .run = dmesg },
-    .{ .name = "reboot", .usage = "restart (ends QEMU, which runs with -no-reboot)", .run = restart },
+    .{ .name = "reboot", .usage = "restart (ends QEMU under `zig build run`)", .run = restart },
     .{ .name = "poweroff", .usage = "turn the machine off; also exit or Ctrl-D", .run = powerOff },
 };
 

@@ -25,7 +25,7 @@ pub fn build(b: *Build) void {
     const user = b.option([]const u8, "user", "Name for LINUX_COMPILE_BY") orelse "zig";
     const host = b.option([]const u8, "host", "Name for LINUX_COMPILE_HOST") orelse "zig";
     const qemu = b.option([]const u8, "qemu", "Use this QEMU for `zig build run` instead of building one");
-    const append = b.option([]const u8, "append", "Extra kernel command line for `zig build run`") orelse "";
+    const append = b.option([]const u8, "append", "Extra kernel command line for `zig build run` and `usb`") orelse "";
 
     const io = b.graph.io;
     const arena = b.allocator;
@@ -115,7 +115,9 @@ pub fn build(b: *Build) void {
             if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
     }
 
-    k.addRunStep(image, qemu, append);
+    const initrd = k.buildInitrd();
+    k.addRunStep(image, initrd, qemu, append);
+    k.addUsbStep(image, initrd, append);
 }
 
 /// Sources and headers produced by the rules in `Kernel.generate`.
@@ -1185,7 +1187,7 @@ const Kernel = struct {
 
     // ----------------------------------------------------------------- running
 
-    fn addRunStep(k: *Kernel, image: Image, qemu_path: ?[]const u8, append: []const u8) void {
+    fn buildInitrd(k: *Kernel) LazyPath {
         const b = k.b;
         const init_exe = b.addExecutable(.{
             .name = "init",
@@ -1204,6 +1206,11 @@ const Kernel = struct {
         list.addFileArg2(init_exe.getEmittedBin(), .{ .make_absolute = true });
         cpio.addFileArg(list_file);
         cpio.addFileInput(init_exe.getEmittedBin());
+        return initrd;
+    }
+
+    fn addRunStep(k: *Kernel, image: Image, initrd: LazyPath, qemu_path: ?[]const u8, append: []const u8) void {
+        const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
         const qemu_dir = b.root.join(b.allocator, "qemu") catch @panic("OOM");
@@ -1223,5 +1230,47 @@ const Kernel = struct {
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
         b.step("run", "Boot the kernel in QEMU into a small shell").dependOn(&qemu.step);
+    }
+
+    /// An image that UEFI firmware boots from a USB stick into the same shell.
+    fn addUsbStep(k: *Kernel, image: Image, initrd: LazyPath, append: []const u8) void {
+        const b = k.b;
+        const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
+        // Without these it would not start, or start with a black screen.
+        for ([_][]const u8{ "EFI_STUB", "BLK_DEV_INITRD", "DRM_EFIDRM", "FRAMEBUFFER_CONSOLE" }) |name| {
+            if (!k.config.enabled(name)) step.dependOn(&b.addFail(b.fmt("the USB image needs CONFIG_{s}=y", .{name})).step);
+        }
+
+        const loader = b.addExecutable(.{
+            .name = "usbloader",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/usbloader.zig"),
+                .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .uefi, .cpu_model = .baseline }),
+                .optimize = .small,
+            }),
+        });
+        const usbimage = b.addExecutable(.{
+            .name = "usbimage",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/usbimage.zig"),
+                .target = b.graph.host,
+                .optimize = .fast,
+            }),
+        });
+        // nomodeset keeps the firmware's display mode: GPU drivers would replace
+        // it, but cannot work without firmware files. earlycon shows messages
+        // before the framebuffer console starts.
+        const cmdline = b.addWriteFiles().add("cmdline.txt", b.fmt("console=tty0 earlycon=efifb nomodeset {s}\n", .{append}));
+
+        const run = b.addRunArtifact(usbimage);
+        run.setName("usb.img");
+        const out = run.addOutputFileArg2("usb.img", .{});
+        for ([_]struct { []const u8, LazyPath }{
+            .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
+            .{ "LINUX.EFI=", image.bzimage },
+            .{ "INITRD.IMG=", initrd },
+            .{ "CMDLINE.TXT=", cmdline },
+        }) |f| run.addPrefixedFileArg(f[0], f[1]);
+        step.dependOn(&b.addInstallFile(out, "usb.img").step);
     }
 };

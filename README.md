@@ -27,6 +27,29 @@ exist too. `zig build --help` lists the options, such as `-Dconfig=`,
 `-Dsource=` for another kernel tree, and `-Dtimestamp=`, which is fixed by
 default so that builds are reproducible.
 
+## USB stick
+
+`zig build usb` writes `zig-out/usb.img`, which boots into the same shell on
+x86_64 machines with UEFI. The first target is the ThinkPad X1 Carbon Gen 13.
+Copy it to a stick, which erases everything on it. Check the name with `lsblk`:
+
+    sudo dd if=zig-out/usb.img of=/dev/sdX bs=4M conv=fsync status=progress
+
+Nothing is signed, so turn off Secure Boot in the firmware setup (F1 on a
+ThinkPad), then choose the stick in the boot menu (F12).
+
+The kernel command line is `CMDLINE.TXT` on the stick; `-Dappend=` adds to it.
+The display is the firmware's framebuffer, without a GPU driver. To keep the
+kernel log, save it to the stick (`ls /sys/block` shows its name):
+
+    mkdir /mnt
+    mount vfat /mnt /dev/sda1
+    dmesg > /mnt/dmesg.txt
+    poweroff
+
+`tools/usbimage.zig` writes the partition table and FAT32 file system, and
+`tools/usbloader.zig` is the boot loader that hands the kernel its initrd.
+
 ## How it works
 
 - `build/make.zig` evaluates makefiles; `build/kbuild.zig` uses it to walk the
