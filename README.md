@@ -71,7 +71,8 @@ firmware for the Intel BE201 only. `wifi` runs wpa_supplicant, which logs to
 - `tools/kbtool.zig` replaces nm, objcopy, strip, gzip and some kernel scripts.
 - `build/wpa.zig` builds wpa_supplicant and libnl for the USB image, and
   `tools/net.zig` is the network part of the shell, `tools/init.zig`.
-- `kconfig/` holds flex and bison output for the kernel's Kconfig parser.
+- `tools/kconfig.zig` parses Kconfig files, which the kernel does with flex and
+  bison. The rest of Kconfig is the kernel's own code.
 
 ## QEMU
 

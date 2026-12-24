@@ -354,8 +354,30 @@ const Kernel = struct {
         const flags = &[_][]const u8{ "-std=gnu11", "-w", "-DHAVE_CONFIG_H", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64" };
         mod.addCSourceFiles(.{ .root = dep.path("libelf"), .files = files.items, .flags = flags });
         mod.addCSourceFiles(.{ .root = dep.path("lib"), .files = &.{"eu-search.c"}, .flags = flags });
-        mod.addCSourceFiles(.{ .root = b.path("tools/libelf"), .files = &.{"no_compress.c"}, .flags = flags });
-        mod.addIncludePath(b.path("tools/libelf"));
+        mod.addObject(b.addObject(.{ .name = "no_compress", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/no_compress.zig"),
+            .target = k.host,
+            .optimize = .fast,
+        }) }));
+        // What configure would find with musl and no compression libraries.
+        const config = b.addWriteFiles();
+        _ = config.add("config.h",
+            \\#define PACKAGE "elfutils"
+            \\#define PACKAGE_NAME "elfutils"
+            \\#define PACKAGE_VERSION "0.195"
+            \\#define HAVE_VISIBILITY 1
+            \\#define HAVE_FALLTHROUGH 1
+            \\#define HAVE_MREMAP 1
+            \\#define HAVE_DECL_MEMPCPY 1
+            \\#define HAVE_DECL_MEMRCHR 1
+            \\#define HAVE_DECL_POWEROF2 1
+            \\#define HAVE_DECL_RAWMEMCHR 0
+            \\#define HAVE_DECL_REALLOCARRAY 1
+            \\#define HAVE_ERR_H 1
+            \\#include <eu-config.h>
+            \\
+        );
+        mod.addIncludePath(config.getDirectory());
         mod.addIncludePath(dep.path("libelf"));
         mod.addIncludePath(dep.path("lib"));
         return b.addLibrary(.{ .name = "elf", .root_module = mod, .linkage = .static });
@@ -369,13 +391,30 @@ const Kernel = struct {
             "scripts/kconfig/conf.c", "scripts/kconfig/confdata.c",   "scripts/kconfig/expr.c",
             "scripts/kconfig/menu.c", "scripts/kconfig/preprocess.c", "scripts/kconfig/symbol.c",
             "scripts/kconfig/util.c",
-        }, &.{}, &.{ k.src("scripts/kconfig"), b.path("kconfig") });
-        // Output of flex and bison, which Zig has no replacement for.
-        conf.root_module.addCSourceFiles(.{
-            .root = b.path("kconfig"),
-            .files = &.{ "lexer.lex.c", "parser.tab.c" },
-            .flags = &.{ "-std=gnu11", "-w", "-D_GNU_SOURCE" },
+        }, &.{}, &.{k.src("scripts/kconfig")});
+        // The language parser, which is flex and bison input in the kernel.
+        const headers = b.addTranslateC(.{
+            .root_source_file = b.addWriteFiles().add("kconfig.h",
+                \\#include <stdio.h>
+                \\#include <stdlib.h>
+                \\#include "lkc.h"
+                \\#include "internal.h"
+                \\#include "preprocess.h"
+                \\
+            ),
+            .target = k.host,
+            .optimize = .fast,
         });
+        headers.addIncludePath(k.src("scripts/kconfig"));
+        headers.addIncludePath(k.src("scripts/include"));
+        const parser = b.createModule(.{
+            .root_source_file = b.path("tools/kconfig.zig"),
+            .target = k.host,
+            .optimize = .safe,
+            .link_libc = true,
+        });
+        parser.addImport("c", headers.createModule());
+        conf.root_module.addObject(b.addObject(.{ .name = "kconfig", .root_module = parser }));
         for ([_][3][]const u8{
             .{ "defconfig", "--defconfig=arch/x86/configs/x86_64_defconfig", "Write .config with the x86_64 defaults" },
             .{ "olddefconfig", "--olddefconfig", "Complete .config after editing it" },
