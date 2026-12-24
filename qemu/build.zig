@@ -1,15 +1,15 @@
 //! Builds a static qemu-system-x86_64 with KVM and TCG.
 //!
-//! QEMU describes its build in Meson and generates code with Python. The
-//! result of both for one configuration is kept here: sources.zon lists what to
-//! compile and generated/ holds the generated files. See regenerate.sh.
+//! QEMU describes its build in Meson and generates code with Python. For one
+//! configuration, sources.zon lists what the former compiles, and generate/ does
+//! what the latter does. See regenerate.sh.
 
 const std = @import("std");
 const Build = std.Build;
 
 const Group = struct {
     flags: enum { common, system, target },
-    /// Whether the files are in generated/qemu instead of the QEMU source.
+    /// Whether the files are made by generate/ instead of the QEMU source.
     generated: bool,
     files: []const []const u8,
 };
@@ -52,13 +52,24 @@ pub fn build(b: *Build) void {
     };
 
     const qemu = b.dependency("qemu", .{});
+    const generate = b.addExecutable(.{ .name = "generate", .root_module = b.createModule(.{
+        .root_source_file = b.path("generate/main.zig"),
+        .target = b.graph.host,
+        .optimize = .safe,
+    }) });
+    const generate_qemu = b.addRunArtifact(generate);
+    const generated = generate_qemu.addOutputDirectoryArg("qemu");
+    generate_qemu.addArg("qemu");
+    generate_qemu.addDirectoryArg(qemu.path("."));
+    generate_qemu.addFileArg(b.dependency("keycodemapdb", .{}).path("data/keymaps.csv"));
+
     const zlib = buildZlib(b, module_options);
-    const glib = buildGlib(b, module_options);
+    const glib = buildGlib(b, generate, module_options);
 
     const util = b.createModule(module_options);
-    addQemuSources(b, util, sources.util);
+    addQemuSources(b, util, generated, sources.util);
     const main = b.createModule(module_options);
-    addQemuSources(b, main, sources.exe);
+    addQemuSources(b, main, generated, sources.exe);
     // The linker must see all of these before the library, or it would take
     // stubs from there. So they become one object that is listed first.
     const exe = b.addExecutable(.{ .name = "qemu-system-x86_64", .linkage = .static, .root_module = b.createModule(module_options) });
@@ -91,23 +102,21 @@ pub fn build(b: *Build) void {
     b.step("run", "Run QEMU with the arguments after --").dependOn(&run.step);
 }
 
-fn addQemuSources(b: *Build, module: *Build.Module, groups: []const Group) void {
+fn addQemuSources(b: *Build, module: *Build.Module, generated: Build.LazyPath, groups: []const Group) void {
     const a = b.allocator;
     const source = b.dependency("qemu", .{});
     const src = absolute(b, source.builder.root);
-    const gen = b.pathJoin(&.{ absolute(b, b.root), "generated/qemu" });
 
     var common: std.ArrayList([]const u8) = .empty;
     common.appendSlice(a, &.{
-        "-std=gnu11",                             "-w",                                     "-UNDEBUG",
-        "-D_GNU_SOURCE",                          "-D_FILE_OFFSET_BITS=64",                 "-D_LARGEFILE_SOURCE",
-        "-fno-strict-aliasing",                   "-fno-common",                            "-fwrapv",
-        "-pthread",                               "-ftrivial-auto-var-init=zero",           "-fzero-call-used-regs=used-gpr",
-        b.fmt("-ffile-prefix-map={s}/=", .{src}), b.fmt("-ffile-prefix-map={s}/=", .{gen}),
+        "-std=gnu11",                             "-w",                           "-UNDEBUG",
+        "-D_GNU_SOURCE",                          "-D_FILE_OFFSET_BITS=64",       "-D_LARGEFILE_SOURCE",
+        "-fno-strict-aliasing",                   "-fno-common",                  "-fwrapv",
+        "-pthread",                               "-ftrivial-auto-var-init=zero", "-fzero-call-used-regs=used-gpr",
+        b.fmt("-ffile-prefix-map={s}/=", .{src}),
     }) catch @panic("OOM");
     // Quoted includes only, since QEMU has headers named like libc's.
     for ([_][2][]const u8{
-        .{ gen, "" },
         .{ src, "" },
         .{ src, "include" },
         .{ src, "host/include/x86_64" },
@@ -115,7 +124,7 @@ fn addQemuSources(b: *Build, module: *Build.Module, groups: []const Group) void 
         .{ src, "tcg/x86_64" },
     }) |dir| common.appendSlice(a, &.{ "-iquote", b.pathJoin(&dir) }) catch @panic("OOM");
     for ([_][]const u8{ "", "qapi", "trace", "ui", "block" }) |dir|
-        common.append(a, b.fmt("-I{s}", .{b.pathJoin(&.{ gen, dir })})) catch @panic("OOM");
+        module.addIncludePath(generated.path(b, dir));
     common.append(a, b.fmt("-I{s}", .{src})) catch @panic("OOM");
 
     const system = [_][]const u8{ "-DCONFIG_SOFTMMU", "-DCOMPILING_SYSTEM_VS_USER" };
@@ -127,7 +136,7 @@ fn addQemuSources(b: *Build, module: *Build.Module, groups: []const Group) void 
         b.fmt("-I{s}/target/i386", .{src}),
     };
     for (groups) |g| module.addCSourceFiles(.{
-        .root = if (g.generated) b.path("generated/qemu") else source.path("."),
+        .root = if (g.generated) generated else source.path("."),
         .files = g.files,
         .flags = std.mem.concat(a, []const u8, &.{ common.items, switch (g.flags) {
             .common => &.{},
@@ -137,7 +146,7 @@ fn addQemuSources(b: *Build, module: *Build.Module, groups: []const Group) void 
     });
 }
 
-fn buildGlib(b: *Build, options: Build.Module.CreateOptions) *Build.Step.Compile {
+fn buildGlib(b: *Build, generate: *Build.Step.Compile, options: Build.Module.CreateOptions) *Build.Step.Compile {
     const source = b.dependency("glib", .{});
     const m = b.createModule(options);
     m.addCSourceFiles(.{ .root = source.path("."), .files = sources.glib, .flags = &.{
@@ -148,7 +157,10 @@ fn buildGlib(b: *Build, options: Build.Module.CreateOptions) *Build.Step.Compile
         "-DPCRE2_STATIC",                       "-DG_LOG_DOMAIN=\"GLib\"",
         "-DGLIB_CHARSETALIAS_DIR=\"/usr/lib\"",
     } });
-    const generated = b.path("generated/glib");
+    const run = b.addRunArtifact(generate);
+    const generated = run.addOutputDirectoryArg("glib");
+    run.addArg("glib");
+    run.addDirectoryArg(source.path("."));
     m.addIncludePath(generated);
     m.addIncludePath(generated.path(b, "glib"));
     m.addIncludePath(source.path("."));

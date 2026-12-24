@@ -4,7 +4,7 @@
     .fingerprint = 0xf4ef8879a13fc762,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // The release tarball has headers that `zig fetch` does not understand.
+        // The release tarballs, and those of GitLab, have headers that `zig fetch` does not understand.
         .qemu = .{
             .url = "git+https://gitlab.com/qemu-project/qemu.git?ref=v11.2.0#88504569ca0b866453260fbc01f7990bbbf40b47",
             .hash = "N-V-__8AAGvG7whxJOdITBZFd-RAFo-F0T7cHwA_WxRRxW6n",
@@ -16,6 +16,10 @@
         .pcre2 = .{
             .url = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz",
             .hash = "pcre2-10.50.0-IZ6r6yecqAAyqCSTBb9uFh2ltL_9Gp7Q87HolZ2eK3zf",
+        },
+        .keycodemapdb = .{
+            .url = "git+https://gitlab.com/qemu-project/keycodemapdb.git#f5772a62ec52591ff6870b7e8ef32482371f22c6",
+            .hash = "N-V-__8AAL-7AQB1Q41lbT1NFZLaFGfbuw9G5asMvbj_EY1f",
         },
         .zlib = .{
             .url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",

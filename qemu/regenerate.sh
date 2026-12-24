@@ -1,6 +1,9 @@
 #!/bin/sh
-# Recreates generated/ and sources.zon by building QEMU and glib the usual way.
-# Only needed after changing a version in build.zig.zon or an option below.
+# Recreates sources.zon and generate/config.zon by building QEMU and glib the usual
+# way. Only needed after changing a version in build.zig.zon or an option below.
+# Also leaves the files that they generated in WORK_DIR/generated. Those that
+# generate/ makes, in .zig-cache/o/*/{qemu,glib}, should only differ in comments,
+# undefined names and order.
 #
 # usage: regenerate.sh QEMU_SOURCE GLIB_SOURCE WORK_DIR
 # needs: zig, python3 (with packaging), meson, ninja, pkg-config, make and
@@ -59,4 +62,4 @@ AR=ar RANLIB=ranlib NM=llvm-nm STRIP=llvm-strip OBJCOPY=llvm-objcopy \
 	--disable-download --cc=target-cc --cxx=target-c++ --host-cc=cc \
 	--cross-prefix= --prefix=/usr
 ninja qemu-system-x86_64
-python3 "$here/extract.py" "$qemu" "$work/qemu" "$glib" "$work/glib" "$here"
+python3 "$here/extract.py" "$qemu" "$work/qemu" "$glib" "$work/glib" "$here" "$work/generated"

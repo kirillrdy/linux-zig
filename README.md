@@ -83,8 +83,9 @@ with glib, pcre2 and zlib. `zig build qemu` builds it from here, and in `qemu/`:
 
 It has KVM, TCG and all default x86 devices, but no graphical display, VNC,
 audio or user networking (slirp). QEMU describes its build in Meson and generates
-code with Python, so `qemu/sources.zon` and `qemu/generated/` hold the result of
-both for this configuration. `qemu/regenerate.sh` recreates them.
+code with Python. `qemu/generate/` is a Zig version of those generators, and
+`qemu/sources.zon` and `qemu/generate/config.zon` hold what Meson decides for this
+configuration. `qemu/regenerate.sh` recreates the last two, with Python and Meson.
 
 ## Limits
 

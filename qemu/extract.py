@@ -1,6 +1,9 @@
-"""Turns finished ninja builds of QEMU and glib into sources.zon and generated/.
+"""Turns finished ninja builds of QEMU and glib into sources.zon and generate/config.zon.
 
-usage: extract.py QEMU_SOURCE QEMU_BUILD GLIB_SOURCE GLIB_BUILD OUTPUT
+usage: extract.py QEMU_SOURCE QEMU_BUILD GLIB_SOURCE GLIB_BUILD OUTPUT GENERATED
+
+The files that the builds generated are copied to GENERATED, to compare those of
+generate/ with.
 """
 
 import json
@@ -11,8 +14,7 @@ import shutil
 import subprocess
 import sys
 
-qemu, qemu_build, glib, glib_build, output = map(os.path.realpath, sys.argv[1:])
-generated = os.path.join(output, "generated")
+qemu, qemu_build, glib, glib_build, output, generated = map(os.path.realpath, sys.argv[1:])
 
 
 def ninja(build, *args):
@@ -93,6 +95,24 @@ def write(f, name, items):
     f.write("    },\n")
 
 
+def defines(path, skip="$^", strip=""):
+    """What a header defines, except for names that match skip."""
+    with open(path) as f:
+        lines = [line[len("#define "):].strip() for line in f if line.startswith("#define ")]
+    return [re.sub(strip, "", line) for line in lines if not re.match(skip, line)]
+
+
+def write_config(f, lists):
+    f.write("// The configuration that QEMU's configure and glib's Meson files arrive at for a\n")
+    f.write("// static x86_64-linux-musl build without optional libraries. See config.zig.\n.{\n")
+    for name, items in lists.items():
+        f.write(f"    .{name} = .{{\n")
+        for item in items:
+            f.write(f"        {json.dumps(item)},\n")
+        f.write("    },\n")
+    f.write("}\n")
+
+
 shutil.rmtree(generated, ignore_errors=True)
 
 exe = "qemu-system-x86_64"
@@ -116,6 +136,16 @@ text = re.sub(r'(#define GLIB_LOCALE_DIR) .*', r'\1 "/usr/share/locale"', text)
 text = re.sub(r'(#define GLIB_LOCALSTATEDIR) .*', r'\1 "/var"', text)
 with open(config, "w") as f:
     f.write(text)
+
+# generate/ knows the versions.
+versions = r"(QEMU|PACKAGE)_VERSION|GLIB_(MAJOR|MINOR|MICRO)_VERSION|GLIB_(BINARY|INTERFACE)_AGE|PACKAGE_STRING"
+with open(os.path.join(output, "generate", "config.zon"), "w") as f:
+    write_config(f, {
+        "host": defines(os.path.join(generated, "qemu/config-host.h"), versions),
+        "target": defines(os.path.join(generated, "qemu/x86_64-softmmu-config-target.h")),
+        "devices": defines(os.path.join(generated, "qemu/x86_64-softmmu-config-devices.h"), strip="^CONFIG_| 1$"),
+        "glib": defines(config, versions),
+    })
 
 with open(os.path.join(output, "sources.zon"), "w") as f:
     f.write("// Written by extract.py.\n.{\n")
