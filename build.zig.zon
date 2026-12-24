@@ -12,6 +12,14 @@
             .url = "git+https://sourceware.org/git/elfutils.git?ref=elfutils-0.195#302252356da5475670ac5b10dadd091c59689425",
             .hash = "N-V-__8AAITBKgHn9V6Yrny_YYYx50hPNxPxriP6n8u6JCjl",
         },
+        .wpa_supplicant = .{
+            .url = "https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz",
+            .hash = "N-V-__8AACdSJQGuwWtL6OeJG4JTFDNHJYDjwR_1FMRUPClT",
+        },
+        .libnl = .{
+            .url = "https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz",
+            .hash = "N-V-__8AANrZWQAe7eFJljRUDELQPijmFXYyqFeK3c04q8Nd",
+        },
     },
     .paths = .{""},
 }

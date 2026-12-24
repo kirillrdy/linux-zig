@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const kb = @import("build/kbuild.zig");
+const wpa = @import("build/wpa.zig");
 const Config = @import("build/config.zig").Config;
 const mk = kb.mk;
 const mem = std.mem;
@@ -115,10 +116,16 @@ pub fn build(b: *Build) void {
             if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
     }
 
-    const initrd = k.buildInitrd();
-    k.addRunStep(image, initrd, qemu, append);
-    k.addUsbStep(image, initrd, append);
+    k.addRunStep(image, qemu, append);
+    k.addUsbStep(image, append);
 }
+
+/// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
+/// Lake laptops, in the newest version that this kernel and linux-firmware share.
+const wifi_firmware = [_][2][]const u8{
+    .{ "iwlwifi-bz-b0-fm-c0-c107.ucode", "75117e1bc7139e1aae3aff8af24a1118ad3f286e9473b547bedfde29868044d1" },
+    .{ "iwlwifi-bz-b0-fm-c0.pnvm", "2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c" },
+};
 
 /// Sources and headers produced by the rules in `Kernel.generate`.
 fn isGenerated(shared: *mk.Shared, arena: mem.Allocator, srctree: []const u8, rel: []const u8) bool {
@@ -1187,7 +1194,11 @@ const Kernel = struct {
 
     // ----------------------------------------------------------------- running
 
-    fn buildInitrd(k: *Kernel) LazyPath {
+    /// A path in the initrd and the contents.
+    const File = struct { []const u8, LazyPath };
+
+    /// The shell of tools/init.zig and extra files for it.
+    fn buildInitrd(k: *Kernel, files: []const File) LazyPath {
         const b = k.b;
         const init_exe = b.addExecutable(.{
             .name = "init",
@@ -1206,10 +1217,14 @@ const Kernel = struct {
         list.addFileArg2(init_exe.getEmittedBin(), .{ .make_absolute = true });
         cpio.addFileArg(list_file);
         cpio.addFileInput(init_exe.getEmittedBin());
+        for (files) |f| {
+            list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
+            cpio.addFileInput(f[1]);
+        }
         return initrd;
     }
 
-    fn addRunStep(k: *Kernel, image: Image, initrd: LazyPath, qemu_path: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, image: Image, qemu_path: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
@@ -1225,7 +1240,7 @@ const Kernel = struct {
         qemu.addArgs(&.{ "-machine", "q35,accel=kvm:tcg", "-cpu", "max", "-kernel" });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(initrd);
+        qemu.addFileArg(k.buildInitrd(&.{}));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1233,7 +1248,7 @@ const Kernel = struct {
     }
 
     /// An image that UEFI firmware boots from a USB stick into the same shell.
-    fn addUsbStep(k: *Kernel, image: Image, initrd: LazyPath, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, image: Image, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
         // Without these it would not start, or start with a black screen.
@@ -1249,6 +1264,15 @@ const Kernel = struct {
                 .optimize = .small,
             }),
         });
+        const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline });
+        var files: [1 + wifi_firmware.len]File = undefined;
+        files[0] = .{ "/bin/wpa_supplicant", wpa.build(b, target).getEmittedBin() };
+        for (wifi_firmware, files[1..]) |f, *file| {
+            const fetch = k.tool("fetch");
+            fetch.setName(b.fmt("fetch {s}", .{f[0]}));
+            file.* = .{ b.fmt("/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) };
+            fetch.addArgs(&.{ b.fmt("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/intel/iwlwifi/{s}", .{f[0]}), f[1] });
+        }
         const usbimage = b.addExecutable(.{
             .name = "usbimage",
             .root_module = b.createModule(.{
@@ -1268,7 +1292,7 @@ const Kernel = struct {
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", initrd },
+            .{ "INITRD.IMG=", k.buildInitrd(&files) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);

@@ -11,9 +11,10 @@ with the clang and LLD inside Zig 0.17.1 as the only compiler and linker.
 is `tools/init.zig`; type `help` in it. `poweroff` or Ctrl-D ends the VM, and
 Ctrl-A X kills QEMU.
 
-The first build downloads the kernel and elfutils sources, pinned by hash in
-`build.zig.zon`. Besides Zig it needs `sh`, `awk` and `sed`. It does not need
-make, gcc, binutils, flex, bison, bc, perl, openssl or libelf.
+The first build downloads the sources of the kernel, elfutils, wpa_supplicant and
+libnl, pinned by hash in `build.zig.zon`. Besides Zig it needs `sh`, `awk` and
+`sed`. It does not need make, gcc, binutils, flex, bison, bc, perl, openssl or
+libelf.
 
 `zig build` installs:
 
@@ -50,6 +51,17 @@ kernel log, save it to the stick (`ls /sys/block` shows its name):
 `tools/usbimage.zig` writes the partition table and FAT32 file system, and
 `tools/usbloader.zig` is the boot loader that hands the kernel its initrd.
 
+### Wi-Fi
+
+    wifi              # list networks
+    wifi "Name"       # join one; asks for the password
+    ping example.com
+
+This works with open and WPA2 networks, including those that offer both WPA2 and
+WPA3. WPA3 only and enterprise networks do not work. The image has a driver and
+firmware for the Intel BE201 only. `wifi` runs wpa_supplicant, which logs to
+`/tmp/wifi.log`, and gets an address with DHCP. Nothing is saved to the stick.
+
 ## How it works
 
 - `build/make.zig` evaluates makefiles; `build/kbuild.zig` uses it to walk the
@@ -57,6 +69,8 @@ kernel log, save it to the stick (`ls /sys/block` shows its name):
 - `build.zig` turns those into build steps and adds what Kbuild does with custom
   rules: generated headers, host tools, vDSO, real mode code, kallsyms, bzImage.
 - `tools/kbtool.zig` replaces nm, objcopy, strip, gzip and some kernel scripts.
+- `build/wpa.zig` builds wpa_supplicant and libnl for the USB image, and
+  `tools/net.zig` is the network part of the shell, `tools/init.zig`.
 - `kconfig/` holds flex and bison output for the kernel's Kconfig parser.
 
 ## QEMU

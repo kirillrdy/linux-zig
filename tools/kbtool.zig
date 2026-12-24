@@ -25,6 +25,7 @@ const Command = enum {
     @"check-same",
     modpost,
     @"cpio-list",
+    fetch,
     @"oid-registry",
 };
 
@@ -62,12 +63,8 @@ pub fn main(init: std.process.Init) !void {
         .kallsyms => try kallsyms(rest),
         .modpost => try modpost(rest),
         .@"oid-registry" => try oidRegistry(rest),
-        .@"cpio-list" => try write(rest[0], try std.fmt.allocPrint(arena,
-            \\dir /dev 0755 0 0
-            \\nod /dev/console 0600 0 0 c 5 1
-            \\file /init {s} 0755 0 0
-            \\
-        , .{rest[1]})),
+        .@"cpio-list" => try cpioList(rest),
+        .fetch => try fetch(rest),
         .@"check-same" => {
             if (!mem.eql(u8, try read(rest[0]), try read(rest[1]))) fatal("{s}", .{rest[2]});
             try write(rest[3], "");
@@ -91,6 +88,40 @@ fn write(path: []const u8, data: []const u8) !void {
 
 fn alignUp(x: u64, a: u64) u64 {
     return if (a <= 1) x else (x + a - 1) / a * a;
+}
+
+/// An initrd description for gen_init_cpio: out init path=file...
+fn cpioList(args: []const []const u8) !void {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(arena,
+        \\dir /dev 0755 0 0
+        \\nod /dev/console 0600 0 0 c 5 1
+        \\file /init {s} 0755 0 0
+        \\
+    , .{args[1]});
+    var dirs: std.array_hash_map.String(void) = .empty;
+    for (args[2..]) |arg| {
+        const path, const file = mem.cutScalar(u8, arg, '=') orelse fatal("no '=' in {s}", .{arg});
+        for (path[1..], 1..) |c, i| {
+            if (c != '/' or (try dirs.getOrPut(arena, path[0..i])).found_existing) continue;
+            try out.print(arena, "dir {s} 0755 0 0\n", .{path[0..i]});
+        }
+        try out.print(arena, "file {s} {s} 0755 0 0\n", .{ path, file });
+    }
+    try write(args[0], out.items);
+}
+
+/// Downloads a single file, which the package manager cannot: out url sha256
+fn fetch(args: []const []const u8) !void {
+    var client: std.http.Client = .{ .allocator = arena, .io = io };
+    var body: Io.Writer.Allocating = .init(arena);
+    const result = client.fetch(.{ .location = .{ .url = args[1] }, .response_writer = &body.writer }) catch |err|
+        fatal("{s}: {t}", .{ args[1], err });
+    if (result.status != .ok) fatal("{s}: {t}", .{ args[1], result.status });
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(body.written(), &digest, .{});
+    if (!mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), args[2])) fatal("{s}: unexpected contents", .{args[1]});
+    try write(args[0], body.written());
 }
 
 // ------------------------------------------------------------------------ ELF

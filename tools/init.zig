@@ -6,6 +6,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
+const net = @import("net.zig");
 
 const max_args = 32;
 const Args = []const [:0]const u8;
@@ -32,6 +33,9 @@ const commands = [_]Command{
     .{ .name = "mount", .usage = "[type dir [device]] show or add mounts", .run = mount },
     .{ .name = "uname", .usage = "print the kernel version", .run = uname },
     .{ .name = "uptime", .usage = "time since boot and memory use", .run = uptime },
+    .{ .name = "wifi", .usage = "[name [password]] list Wi-Fi networks or join one", .run = net.wifi },
+    .{ .name = "net", .usage = "list network interfaces", .run = net.net },
+    .{ .name = "ping", .usage = "host check a connection", .run = net.ping },
     .{ .name = "dmesg", .usage = "print the kernel log", .run = dmesg },
     .{ .name = "reboot", .usage = "restart (ends QEMU under `zig build run`)", .run = restart },
     .{ .name = "poweroff", .usage = "turn the machine off; also exit or Ctrl-D", .run = powerOff },
@@ -60,7 +64,11 @@ pub fn main() void {
     print("Type 'help' for the commands.\n\n", .{});
 
     var line: [4096]u8 = undefined;
+    var terminal: linux.termios = undefined;
+    const has_terminal = linux.errno(linux.tcgetattr(0, &terminal)) == .SUCCESS;
     while (true) {
+        // A command may have been interrupted while it had echo turned off.
+        if (has_terminal) _ = linux.tcsetattr(0, .NOW, &terminal);
         var dir: [4096]u8 = undefined;
         print("{s} # ", .{cwd(&dir)});
         const n = linux.read(0, &line, line.len - 1);
@@ -187,7 +195,7 @@ fn split(line: []u8, words: *[max_args][:0]const u8) ?Args {
 }
 
 /// Executes a program that someone added to the initrd.
-fn program(args: Args) void {
+pub fn program(args: Args) void {
     var argv: [max_args + 1]?[*:0]const u8 = @splat(null);
     for (args, argv[0..args.len]) |a, *p| p.* = a.ptr;
     const envp = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin", "HOME=/", "TERM=vt100" };
@@ -228,13 +236,13 @@ fn list(path: [:0]const u8) void {
     }
 }
 
-const Entries = struct {
+pub const Entries = struct {
     fd: i32,
     buf: [4096]u8 align(8) = undefined,
     at: usize = 0,
     len: usize = 0,
 
-    fn next(it: *Entries, path: []const u8) ?struct { name: []const u8, type: u8 } {
+    pub fn next(it: *Entries, path: []const u8) ?struct { name: []const u8, type: u8 } {
         if (it.at == it.len) {
             const n = linux.getdents64(it.fd, &it.buf, it.buf.len);
             if (!ok(path, n) or n == 0) return null;
@@ -366,18 +374,18 @@ fn powerOff(_: Args) void {
 // ----------------------------------------------------------------- helpers
 
 /// Reports a failed system call.
-fn ok(what: []const u8, result: usize) bool {
+pub fn ok(what: []const u8, result: usize) bool {
     const err = linux.errno(result);
     if (err != .SUCCESS) print("{s}: {t}\n", .{ what, err });
     return err == .SUCCESS;
 }
 
-fn openRead(path: [:0]const u8) ?i32 {
+pub fn openRead(path: [:0]const u8) ?i32 {
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY }, 0);
     return if (ok(path, fd)) @intCast(fd) else null;
 }
 
-fn readFile(path: [:0]const u8, buf: []u8) []const u8 {
+pub fn readFile(path: [:0]const u8, buf: []u8) []const u8 {
     const fd = linux.open(path, .{ .ACCMODE = .RDONLY }, 0);
     if (linux.errno(fd) != .SUCCESS) return "";
     defer _ = linux.close(@intCast(fd));
@@ -390,7 +398,7 @@ fn cwd(buf: []u8) []const u8 {
     return mem.sliceTo(buf, 0);
 }
 
-fn print(comptime format: []const u8, args: anytype) void {
+pub fn print(comptime format: []const u8, args: anytype) void {
     var buf: [8192]u8 = undefined;
     writeAll(std.fmt.bufPrint(&buf, format, args) catch "(line too long)\n");
 }
