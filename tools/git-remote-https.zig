@@ -185,7 +185,7 @@ fn discoverRefs(service: []const u8, request_v2: bool) !Discovery {
     var n_hdr: usize = 0;
     extra_headers[n_hdr] = .{ .name = "Accept", .value = accept_val };
     n_hdr += 1;
-    extra_headers[n_hdr] = .{ .name = "User-Agent", .value = "git/2.56.1" };
+    extra_headers[n_hdr] = .{ .name = "User-Agent", .value = "git/2.98.0" };
     n_hdr += 1;
     if (request_v2) {
         extra_headers[n_hdr] = .{ .name = "Git-Protocol", .value = "version=2" };
@@ -301,7 +301,7 @@ fn postRpc(service: []const u8, req_body: []u8, v2: bool, out_fd: i32) !void {
     n_hdr += 1;
     extra_headers[n_hdr] = .{ .name = "Accept", .value = accept };
     n_hdr += 1;
-    extra_headers[n_hdr] = .{ .name = "User-Agent", .value = "git/2.56.1" };
+    extra_headers[n_hdr] = .{ .name = "User-Agent", .value = "git/2.98.0" };
     n_hdr += 1;
     if (v2) {
         extra_headers[n_hdr] = .{ .name = "Git-Protocol", .value = "version=2" };

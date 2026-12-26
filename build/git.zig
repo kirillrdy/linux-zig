@@ -1,4 +1,4 @@
-//! Builds a static git 2.56.1 binary (musl + zlib) and pure-Zig HTTPS/HTTP
+//! Builds a static git 2.98.0 binary (musl + zlib) and pure-Zig HTTPS/HTTP
 //! remote helper (tools/git-remote-https.zig) for the initrd.
 
 const std = @import("std");
@@ -41,10 +41,10 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     });
     const gen = b.addRunArtifact(gitgen);
     gen.setName("generate git headers");
-    gen.addFileArg(git_dep.path("git-2.56.1/command-list.txt"));
-    gen.addArg("2.56.1");
+    gen.addFileArg(git_dep.path("git-2.98.0/command-list.txt"));
+    gen.addArg("2.98.0");
     const gen_dir = gen.addOutputDirectoryArg("git-gen");
-    const git_root = git_dep.path("git-2.56.1");
+    const git_root = git_dep.path("git-2.98.0");
 
     const cflags = [_][]const u8{
         "-std=gnu11",
@@ -104,7 +104,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     });
     lib_mod.addIncludePath(gen_dir);
     lib_mod.addIncludePath(git_root);
-    lib_mod.addIncludePath(git_dep.path("git-2.56.1/compat/regex"));
+    lib_mod.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
     lib_mod.addIncludePath(zlib.getEmittedIncludeTree());
     lib_mod.addCSourceFiles(.{ .root = git_root, .files = &compat_sources, .flags = &cflags });
     lib_mod.addCSourceFiles(.{ .root = git_root, .files = &libgit_sources, .flags = &cflags });
@@ -119,7 +119,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     });
     exe_mod.addIncludePath(gen_dir);
     exe_mod.addIncludePath(git_root);
-    exe_mod.addIncludePath(git_dep.path("git-2.56.1/compat/regex"));
+    exe_mod.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
     exe_mod.addIncludePath(zlib.getEmittedIncludeTree());
     exe_mod.addCSourceFiles(.{ .root = git_root, .files = &.{ "common-main.c", "git.c" }, .flags = &cflags });
     exe_mod.addCSourceFiles(.{ .root = git_root, .files = &builtin_sources, .flags = &cflags });
@@ -413,6 +413,7 @@ const libgit_sources = [_][]const u8{
     "transport-helper.c",
     "transport.c",
     "tree-diff.c",
+    "tree-verify.c",
     "tree-walk.c",
     "tree.c",
     "unix-socket.c",
