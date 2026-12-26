@@ -10,8 +10,11 @@ with the clang and LLD inside Zig 0.17.1 as the only compiler and linker.
 
 `run` first builds QEMU (below); `-Dqemu=/path/to/it` uses another one, and
 `-Ddisplay=` picks the QEMU display (default `vnc=127.0.0.1:0`, or `none`).
-The shell is `tools/init.zig`; type `help` in it, or `desktop` to start
-`desktop-zig`. `poweroff` or Ctrl-D ends the VM, and Ctrl-A X kills QEMU.
+PID 1 mounts the base filesystems, starts background DHCP and `dbus-broker`,
+and drops privileges into an interactive shell as `user` (UID 1000, configurable
+with `-Duser=`). Use `sudo` for privileged commands (`wifi`, `dhcp`, `mount`,
+`poweroff`, `reboot`). Type `help` in the shell, or `desktop` to start
+`desktop-zig`. `exit` or Ctrl-D ends the VM, and Ctrl-A X kills QEMU.
 
 The first build downloads the sources of the kernel, elfutils, wpa_supplicant,
 libnl, `desktop-zig`, `terminal-zig`, `browser-zig`, Wayland protocols,
@@ -56,9 +59,9 @@ kernel log, save it to the stick (`ls /sys/block` shows its name):
 
 ### Wi-Fi
 
-    wifi              # list networks
-    wifi "Name"       # join one; asks for the password
-    ping example.com
+    sudo wifi              # list networks
+    sudo wifi "Name"       # join one; asks for the password
+    sudo ping example.com
 
 This works with open and WPA2 networks, including those that offer both WPA2 and
 WPA3. WPA3 only and enterprise networks do not work. The image has a driver and
@@ -70,9 +73,9 @@ firmware for the Intel BE201 only. `wifi` runs wpa_supplicant, which logs to
     desktop             # start desktop-zig with the bundled wallpaper
     desktop /path.png   # start desktop-zig with another image
 
-`desktop` starts `tools/dbus.zig` (a minimal D-Bus broker with a built-in
-`org.freedesktop.login1` responder for DRM and evdev devices) and runs
-`desktop-zig compositor` from `build/desktop.zig`. Because the image carries no
+`desktop` runs `desktop-zig compositor` as the current user (UID 1000) against
+the root `tools/dbus.zig` broker started at boot (which handles
+`org.freedesktop.login1` DRM and evdev device opens). Because the image carries no
 GPU driver or Mesa, `tools/softvk.zig` links a static Vulkan 1.3 software
 rasterizer directly into `desktop-zig` and draws into DRM dumb buffers
 (`efidrm` on UEFI hardware, `virtio-gpu` in QEMU).

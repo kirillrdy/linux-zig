@@ -90,7 +90,7 @@ fn alignUp(x: u64, a: u64) u64 {
     return if (a <= 1) x else (x + a - 1) / a * a;
 }
 
-/// An initrd description for gen_init_cpio: out init (path=file | path->target)...
+/// An initrd description for gen_init_cpio: out init ([mode:]path=file | path->target)...
 fn cpioList(args: []const []const u8) !void {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena,
@@ -103,10 +103,17 @@ fn cpioList(args: []const []const u8) !void {
     for (args[2..]) |arg| {
         const is_link = mem.indexOf(u8, arg, "->") != null and
             (mem.indexOfScalar(u8, arg, '=') == null or mem.indexOf(u8, arg, "->").? < mem.indexOfScalar(u8, arg, '=').?);
-        const path, const rhs = if (is_link) blk: {
+        const lhs, const rhs = if (is_link) blk: {
             const idx = mem.indexOf(u8, arg, "->").?;
             break :blk .{ arg[0..idx], arg[idx + 2 ..] };
         } else mem.cutScalar(u8, arg, '=') orelse fatal("no '=' or '->' in {s}", .{arg});
+        var mode: []const u8 = "0755";
+        var path = lhs;
+        if (!is_link and path.len > 0 and path[0] != '/') {
+            const m, const p = mem.cutScalar(u8, lhs, ':') orelse fatal("invalid path {s}", .{lhs});
+            mode = m;
+            path = p;
+        }
         for (path[1..], 1..) |c, i| {
             if (c != '/' or (try dirs.getOrPut(arena, path[0..i])).found_existing) continue;
             try out.print(arena, "dir {s} 0755 0 0\n", .{path[0..i]});
@@ -114,7 +121,7 @@ fn cpioList(args: []const []const u8) !void {
         if (is_link) {
             try out.print(arena, "slink {s} {s} 0777 0 0\n", .{ path, rhs });
         } else {
-            try out.print(arena, "file {s} {s} 0755 0 0\n", .{ path, rhs });
+            try out.print(arena, "file {s} {s} {s} 0 0\n", .{ path, rhs, mode });
         }
     }
     try write(args[0], out.items);

@@ -22,7 +22,9 @@ pub fn build(b: *Build) void {
     const config_path = b.option([]const u8, "config", "Kernel configuration (default: .config)") orelse ".config";
     const timestamp = b.option([]const u8, "timestamp", "Build date to embed; fixed by default so builds are reproducible") orelse
         "Sun Dec 20 00:00:00 UTC 2026";
-    const user = b.option([]const u8, "user", "Name for LINUX_COMPILE_BY") orelse "zig";
+    const user_opt = b.option([]const u8, "user", "Guest username (default: user) and LINUX_COMPILE_BY");
+    const compile_user = user_opt orelse "zig";
+    const guest_user = user_opt orelse "user";
     const host = b.option([]const u8, "host", "Name for LINUX_COMPILE_HOST") orelse "zig";
     const qemu = b.option([]const u8, "qemu", "Use this QEMU for `zig build run` instead of building one");
     const display = b.option([]const u8, "display", "QEMU display for `zig build run` (default: vnc=127.0.0.1:0, or 'none')");
@@ -102,7 +104,7 @@ pub fn build(b: *Build) void {
     k.kbuild.walk();
     k.kbuild.visitExtra("drivers/firmware/efi/libstub");
 
-    const image = k.buildKernel(user, host);
+    const image = k.buildKernel(compile_user, host);
 
     if (k.kbuild.tree.missing.items.len > 0) {
         const list = mem.join(arena, "\n  ", k.kbuild.tree.missing.items) catch @panic("OOM");
@@ -118,8 +120,8 @@ pub fn build(b: *Build) void {
 
     const bundle = desktop.build(b, k.desktopTarget(), k.kbtool);
     k.addDesktopStep(bundle);
-    k.addRunStep(image, bundle, qemu, display, append);
-    k.addUsbStep(image, bundle, append);
+    k.addRunStep(image, bundle, guest_user, qemu, display, append);
+    k.addUsbStep(image, bundle, guest_user, append);
 }
 
 /// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
@@ -1253,16 +1255,45 @@ const Kernel = struct {
     }
 
     /// The shell of tools/init.zig and extra files for it.
-    fn buildInitrd(k: *Kernel, files: []const File, symlinks: []const Symlink) LazyPath {
+    fn buildInitrd(k: *Kernel, guest_user: []const u8, files: []const File, symlinks: []const Symlink) LazyPath {
         const b = k.b;
+        const init_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .baseline });
         const init_exe = b.addExecutable(.{
             .name = "init",
             .root_module = b.createModule(.{
                 .root_source_file = b.path("tools/init.zig"),
-                .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .baseline }),
+                .target = init_target,
                 .optimize = .small,
             }),
         });
+        const sudo_exe = b.addExecutable(.{
+            .name = "sudo",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/sudo.zig"),
+                .target = init_target,
+                .optimize = .small,
+            }),
+        });
+        const etc = b.addWriteFiles();
+        const passwd = etc.add("passwd", b.fmt(
+            \\root:x:0:0:root:/root:/bin/sh
+            \\{s}:x:1000:1000:{s}:/home/{s}:/bin/sh
+            \\
+        , .{ guest_user, guest_user, guest_user }));
+        const group = etc.add("group", b.fmt(
+            \\root:x:0:
+            \\wheel:x:10:{s}
+            \\video:x:26:{s}
+            \\input:x:97:{s}
+            \\{s}:x:1000:
+            \\
+        , .{ guest_user, guest_user, guest_user, guest_user }));
+        const hosts = etc.add("hosts",
+            \\127.0.0.1 localhost
+            \\::1 localhost
+            \\
+        );
+
         const cpio = b.addRunArtifact(k.genInitCpio());
         cpio.addArgs(&.{ "-t", "0", "-o" });
         const initrd = cpio.addOutputFileArg2("initrd.cpio", .{});
@@ -1272,6 +1303,15 @@ const Kernel = struct {
         list.addFileArg2(init_exe.getEmittedBin(), .{ .make_absolute = true });
         cpio.addFileArg(list_file);
         cpio.addFileInput(init_exe.getEmittedBin());
+        for ([_]File{
+            .{ "4755:/bin/sudo", sudo_exe.getEmittedBin() },
+            .{ "0644:/etc/passwd", passwd },
+            .{ "0644:/etc/group", group },
+            .{ "0644:/etc/hosts", hosts },
+        }) |f| {
+            list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
+            cpio.addFileInput(f[1]);
+        }
         for (files) |f| {
             list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
             cpio.addFileInput(f[1]);
@@ -1282,7 +1322,7 @@ const Kernel = struct {
         return initrd;
     }
 
-    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, guest_user: []const u8, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
@@ -1318,7 +1358,7 @@ const Kernel = struct {
         });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(k.buildInitrd(bundle.files, bundle.symlinks));
+        qemu.addFileArg(k.buildInitrd(guest_user, bundle.files, bundle.symlinks));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1326,7 +1366,7 @@ const Kernel = struct {
     }
 
     /// An image that UEFI firmware boots from a USB stick into the same shell.
-    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, guest_user: []const u8, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
         // Without these it would not start, or start with a black screen.
@@ -1371,7 +1411,7 @@ const Kernel = struct {
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", k.buildInitrd(files.items, bundle.symlinks) },
+            .{ "INITRD.IMG=", k.buildInitrd(guest_user, files.items, bundle.symlinks) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);

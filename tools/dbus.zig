@@ -422,7 +422,11 @@ const Broker = struct {
             return self.sendReplyFrom(client, login_name, msg.serial, "o", out.buf.items, &.{});
         }
         if (mem.eql(u8, member, "GetUser")) {
-            out.writeString("/org/freedesktop/login1/user/0");
+            var dec: Decoder = .{ .data = body };
+            const uid = dec.readU32() orelse 1000;
+            var path_buf: [64]u8 = undefined;
+            const user_path = std.fmt.bufPrint(&path_buf, "/org/freedesktop/login1/user/{d}", .{uid}) catch "/org/freedesktop/login1/user/1000";
+            out.writeString(user_path);
             return self.sendReplyFrom(client, login_name, msg.serial, "o", out.buf.items, &.{});
         }
         if (mem.eql(u8, member, "TakeControl") or mem.eql(u8, member, "ReleaseControl") or
@@ -850,6 +854,7 @@ fn listenUnix(path: [:0]const u8) !i32 {
     @memcpy(addr.path[0..path.len], path);
     const len: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + path.len + 1);
     if (linux.errno(linux.bind(fd, @ptrCast(&addr), len)) != .SUCCESS) return error.BindFailed;
+    _ = linux.chmod(path, 0o666);
     if (linux.errno(linux.listen(fd, 16)) != .SUCCESS) return error.ListenFailed;
     return fd;
 }
