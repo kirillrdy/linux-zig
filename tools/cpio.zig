@@ -13,10 +13,12 @@ pub fn main(init: std.process.Init) !void {
     io = init.io;
     arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 4) fatal("usage: cpio <zig|concat> out args...", .{});
+    if (args.len < 4) fatal("usage: cpio <zig|adwaita|concat> out args...", .{});
 
     if (mem.eql(u8, args[1], "zig")) {
         try packZig(args[2], args[3]);
+    } else if (mem.eql(u8, args[1], "adwaita")) {
+        try packAdwaita(args[2], args[3]);
     } else if (mem.eql(u8, args[1], "concat")) {
         try concat(args[2], args[3..]);
     } else {
@@ -138,6 +140,30 @@ fn packZig(out_path: []const u8, marker_path: []const u8) !void {
     try out_writer.interface.flush();
 }
 
+fn packAdwaita(out_path: []const u8, index_path: []const u8) !void {
+    const src_root = std.fs.path.dirname(index_path) orelse fatal("invalid path {s}", .{index_path});
+    const theme_dir = try std.fmt.allocPrint(arena, "{s}/Adwaita", .{src_root});
+
+    var out_file = try Io.Dir.cwd().createFile(io, out_path, .{});
+    defer out_file.close(io);
+    var out_buf: [1 << 16]u8 = undefined;
+    var out_writer = out_file.writerStreaming(io, &out_buf);
+    const window = try arena.alloc(u8, flate.max_window_len);
+    var comp: flate.Compress = try .init(&out_writer.interface, window, .gzip, .level_4);
+
+    var cpio: CpioWriter = .{ .w = &comp.writer };
+    try cpio.writeDir("usr", 0o755);
+    try cpio.writeDir("usr/share", 0o755);
+    try cpio.writeDir("usr/share/icons", 0o755);
+    try cpio.writeDir("usr/share/icons/Adwaita", 0o755);
+    try cpio.writeFileFromPath("usr/share/icons/Adwaita/index.theme", index_path, 0o644);
+    try walkDir(&cpio, theme_dir, "usr/share/icons/Adwaita");
+    try cpio.finish();
+
+    try comp.finish();
+    try out_writer.interface.flush();
+}
+
 const Entry = struct {
     name: []u8,
     kind: Io.File.Kind,
@@ -179,6 +205,12 @@ fn walkDir(cpio: *CpioWriter, host_dir: []const u8, guest_dir: []const u8) !void
                 try walkDir(cpio, sub_host, sub_guest);
             },
             .file => try cpio.writeFileFromPath(sub_guest, sub_host, 0o644),
+            .sym_link => {
+                var link_buf: [4096]u8 = undefined;
+                const n = Io.Dir.cwd().readLink(io, sub_host, &link_buf) catch |err|
+                    fatal("{s}: {t}", .{ sub_host, err });
+                try cpio.writeSymlink(sub_guest, link_buf[0..n]);
+            },
             else => {},
         }
     }

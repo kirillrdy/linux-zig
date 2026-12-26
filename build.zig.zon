@@ -48,6 +48,10 @@
             .url = "https://download.gnome.org/sources/adwaita-fonts/49/adwaita-fonts-49.0.tar.xz",
             .hash = "N-V-__8AALqQdQCDjhbd5h6ifX7PAPULxdYJ-L-to2jMu_we",
         },
+        .adwaita_icons = .{
+            .url = "https://download.gnome.org/sources/adwaita-icon-theme/49/adwaita-icon-theme-49.0.tar.xz",
+            .hash = "N-V-__8AAIXppgG2i4CWbLgsrkZwB1iglxCPlHU2K6r7qiD6",
+        },
         .liberation_fonts = .{
             .url = "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
             .hash = "N-V-__8AAJ2zQgClfH6xXskc5AbOSJORHz42XpIzT7AgZ9IG",
