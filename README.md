@@ -18,10 +18,10 @@ with `-Duser=`). Use `sudo` for privileged commands (`wifi`, `dhcp`, `mount`,
 
 The first build downloads the sources of the kernel, elfutils, wpa_supplicant,
 libnl, `desktop-zig`, `terminal-zig`, `browser-zig`, Wayland protocols,
-libxkbcommon, Vulkan headers, Adwaita/Liberation fonts, and the static Linux
-x86_64 Zig 0.17.1 toolchain, pinned by hash in `build.zig.zon`. Besides Zig it
-needs `sh`, `awk` and `sed`. It does not need make, gcc, binutils, flex, bison,
-bc, perl, openssl or libelf.
+libxkbcommon, Vulkan headers, Adwaita/Liberation fonts, `git`, `zlib`, and the
+static Linux x86_64 Zig 0.17.1 toolchain, pinned by hash in `build.zig.zon`.
+Besides Zig it needs `sh`, `awk` and `sed`. It does not need make, gcc,
+binutils, flex, bison, bc, perl, openssl or libelf.
 
 `zig build` installs:
 
@@ -87,8 +87,10 @@ certificates at `/etc/ssl/certs/ca-certificates.crt`) are bundled with
 `.desktop` entries in `/usr/share/applications/` so both appear in the desktop
 overview launcher. Inside `terminal`, `/bin/sh` runs `tools/init.zig` in
 non-PID-1 shell mode on a PTY. The static Zig 0.17.1 compiler (`/usr/bin/zig`,
-linked at `/bin/zig`, with standard library in `/usr/lib/zig`) is included in
-the initrd for building and running Zig and C programs directly inside the guest.
+linked at `/bin/zig`, with standard library in `/usr/lib/zig`) and static `git`
+2.56.1 (`/usr/bin/git`, linked at `/bin/git`, with pure-Zig Smart HTTP/HTTPS
+remote helper `tools/git-remote-https.zig`) are included in the initrd for
+cloning, building, and running Zig and C programs directly inside the guest.
 
 In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
 `-Dqemu=/path/to/qemu -Ddisplay=gtk`).
@@ -105,6 +107,9 @@ In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
 - `build/desktop.zig` builds static `desktop-zig`, `terminal-zig` and
   `browser-zig` from the pinned repositories with `tools/softvk.zig`,
   `tools/dbus.zig`, `build/us.xkb` and Adwaita fonts.
+- `build/git.zig` builds static `git` 2.56.1 (with `zlib` and
+  `tools/gitgen.zig`) and `tools/git-remote-https.zig` for Smart HTTP/HTTPS
+  cloning, fetching, and pushing without libcurl or OpenSSL.
 - `tools/kconfig.zig` parses Kconfig files, which the kernel does with flex and
   bison. The rest of Kconfig is the kernel's own code.
 

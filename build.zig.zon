@@ -64,6 +64,14 @@
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
             .hash = "N-V-__8AANUAURYFOLSr3_hHZ03930ELQN996v3R59CIPjQR",
         },
+        .git = .{
+            .url = "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
+            .hash = "N-V-__8AAHOsAQMr0hEd8klx07C1augrJbI1OVQYuLWfurVP",
+        },
+        .zlib = .{
+            .url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+            .hash = "N-V-__8AAH8jNwDPTrkJ1_Rx__jQMDeVEmuPIIHps-wt3xza",
+        },
     },
     .paths = .{""},
 }

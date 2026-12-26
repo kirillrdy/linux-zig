@@ -10,6 +10,7 @@ const std = @import("std");
 const kb = @import("build/kbuild.zig");
 const wpa = @import("build/wpa.zig");
 const desktop = @import("build/desktop.zig");
+const git = @import("build/git.zig");
 const Config = @import("build/config.zig").Config;
 const mk = kb.mk;
 const mem = std.mem;
@@ -120,6 +121,8 @@ pub fn build(b: *Build) void {
 
     const bundle = desktop.build(b, k.desktopTarget(), k.kbtool);
     k.addDesktopStep(bundle);
+    const musl_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline });
+    const git_bundle = git.build(b, musl_target);
     const zig_dep = b.dependency("zig_linux", .{});
     const cpio_tool = b.addExecutable(.{
         .name = "cpio",
@@ -134,8 +137,8 @@ pub fn build(b: *Build) void {
     zig_pack.addArg("zig");
     const zig_cpio = zig_pack.addOutputFileArg2("zig.cpio.gz", .{});
     zig_pack.addFileArg(zig_dep.path("zig-x86_64-linux-0.17.1/LICENSE"));
-    k.addRunStep(image, bundle, cpio_tool, zig_cpio, guest_user, qemu, display, append);
-    k.addUsbStep(image, bundle, cpio_tool, zig_cpio, guest_user, append);
+    k.addRunStep(image, bundle, git_bundle, cpio_tool, zig_cpio, guest_user, qemu, display, append);
+    k.addUsbStep(image, bundle, git_bundle, cpio_tool, zig_cpio, guest_user, append);
 }
 
 /// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
@@ -1269,7 +1272,7 @@ const Kernel = struct {
     }
 
     /// The shell of tools/init.zig and extra files for it.
-    fn buildInitrd(k: *Kernel, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, files: []const File, symlinks: []const Symlink) LazyPath {
+    fn buildInitrd(k: *Kernel, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, files: []const File, symlinks: []const Symlink) LazyPath {
         const b = k.b;
         const init_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .baseline });
         const init_exe = b.addExecutable(.{
@@ -1307,6 +1310,13 @@ const Kernel = struct {
             \\::1 localhost
             \\
         );
+        const gitconfig = etc.add("gitconfig",
+            \\[init]
+            \\    defaultBranch = main
+            \\[core]
+            \\    pager = cat
+            \\
+        );
 
         const cpio = b.addRunArtifact(k.genInitCpio());
         cpio.addArgs(&.{ "-t", "0", "-o" });
@@ -1322,6 +1332,9 @@ const Kernel = struct {
             .{ "0644:/etc/passwd", passwd },
             .{ "0644:/etc/group", group },
             .{ "0644:/etc/hosts", hosts },
+            .{ "0644:/etc/gitconfig", gitconfig },
+            .{ "/usr/bin/git", git_bundle.git.getEmittedBin() },
+            .{ "/usr/libexec/git-core/git-remote-https", git_bundle.remote_https.getEmittedBin() },
         }) |f| {
             list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
             cpio.addFileInput(f[1]);
@@ -1329,6 +1342,13 @@ const Kernel = struct {
         for (files) |f| {
             list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
             cpio.addFileInput(f[1]);
+        }
+        for ([_]Symlink{
+            .{ "/bin/git", "/usr/bin/git" },
+            .{ "/usr/libexec/git-core/git", "/usr/bin/git" },
+            .{ "/usr/libexec/git-core/git-remote-http", "/usr/libexec/git-core/git-remote-https" },
+        }) |s| {
+            list.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
         }
         for (symlinks) |s| {
             list.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
@@ -1342,7 +1362,7 @@ const Kernel = struct {
         return final_initrd;
     }
 
-    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
@@ -1378,7 +1398,7 @@ const Kernel = struct {
         });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(k.buildInitrd(cpio_tool, zig_cpio, guest_user, bundle.files, bundle.symlinks));
+        qemu.addFileArg(k.buildInitrd(git_bundle, cpio_tool, zig_cpio, guest_user, bundle.files, bundle.symlinks));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1386,7 +1406,7 @@ const Kernel = struct {
     }
 
     /// An image that UEFI firmware boots from a USB stick into the same shell.
-    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, zig_cpio: LazyPath, guest_user: []const u8, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
         // Without these it would not start, or start with a black screen.
@@ -1431,7 +1451,7 @@ const Kernel = struct {
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", k.buildInitrd(cpio_tool, zig_cpio, guest_user, files.items, bundle.symlinks) },
+            .{ "INITRD.IMG=", k.buildInitrd(git_bundle, cpio_tool, zig_cpio, guest_user, files.items, bundle.symlinks) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);
