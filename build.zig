@@ -90,16 +90,16 @@ pub fn build(b: *Build) void {
 
     const zig_dep = b.dependency("zig_linux", .{});
     const zig_cpio = packCpio(b, cpio_tool, "pack zig initrd", "zig.cpio.gz", &.{
-        .{ "/usr/bin/zig", zig_dep.path("zig-x86_64-linux-0.17.1/zig") },
+        .{ "/usr/bin/zig", zig_dep.path("zig") },
     }, &.{.{ "/bin/zig", "/usr/bin/zig" }}, &.{
-        .{ "/usr/lib/zig", zig_dep.path("zig-x86_64-linux-0.17.1/lib") },
+        .{ "/usr/lib/zig", zig_dep.path("lib") },
     }, &.{});
 
     const adwaita_icons_dep = b.dependency("adwaita_icons", .{});
     const icons_cpio = packCpio(b, cpio_tool, "pack adwaita icons", "adwaita-icons.cpio.gz", &.{
-        .{ "0644:/usr/share/icons/Adwaita/index.theme", adwaita_icons_dep.path("adwaita-icon-theme-49.0/index.theme") },
+        .{ "0644:/usr/share/icons/Adwaita/index.theme", adwaita_icons_dep.path("index.theme") },
     }, &.{}, &.{
-        .{ "/usr/share/icons/Adwaita", adwaita_icons_dep.path("adwaita-icon-theme-49.0/Adwaita") },
+        .{ "/usr/share/icons/Adwaita", adwaita_icons_dep.path("Adwaita") },
     }, &.{});
 
     const base_cpio = k.buildBaseInitrd(cpio_tool, bundle, git_bundle);

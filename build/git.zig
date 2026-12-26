@@ -28,7 +28,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     zlib.installHeader(zlib_dep.path("zlib.h"), "zlib.h");
     zlib.installHeader(zlib_dep.path("zconf.h"), "zconf.h");
 
-    const git_root = git_dep.path("git-2.98.0");
+    const git_root = git_dep.path("");
     const gen_files = b.addWriteFiles();
     _ = gen_files.add("version-def.h",
         \\#ifndef VERSION_DEF_H
@@ -171,7 +171,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     for ([_]*Build.Module{ lib_mod, exe_mod }) |m| {
         m.addIncludePath(gen_dir);
         m.addIncludePath(git_root);
-        m.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
+        m.addIncludePath(git_dep.path("compat/regex"));
         m.addIncludePath(zlib.getEmittedIncludeTree());
     }
     exe_mod.addCSourceFiles(.{ .root = git_root, .files = &.{ "common-main.c", "git.c" }, .flags = &cflags });
