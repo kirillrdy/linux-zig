@@ -50,7 +50,7 @@
         },
         .adwaita_icons = .{
             .url = "https://download.gnome.org/sources/adwaita-icon-theme/49/adwaita-icon-theme-49.0.tar.xz",
-            .hash = "N-V-__8AAIXppgG2i4CWbLgsrkZwB1iglxCPlHU2K6r7qiD6",
+            .hash = "N-V-__8AAIXppgFfE8pqfQx9Tezk6mgO8lpt2MSG2X9GVSy7",
         },
         .liberation_fonts = .{
             .url = "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
@@ -66,11 +66,11 @@
         },
         .zig_linux = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
-            .hash = "N-V-__8AANUAURYFOLSr3_hHZ03930ELQN996v3R59CIPjQR",
+            .hash = "N-V-__8AANUAURZIjI3hbWCAlFb28dTqtUR06oarxEeK9G1M",
         },
         .git = .{
             .url = "https://www.kernel.org/pub/software/scm/git/git-2.98.0.tar.xz",
-            .hash = "N-V-__8AACejGwMLn3wPfgGtJy11oROr6nzzClPRy1IZfZxZ",
+            .hash = "N-V-__8AACejGwOGtPZqsppkngl8kXSg4gxf_DHdB1Jokwwv",
         },
         .zlib = .{
             .url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
