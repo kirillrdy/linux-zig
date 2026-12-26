@@ -31,14 +31,8 @@ pub fn build(b: *Build) void {
         .srctree = srctree,
         .objtree = objtree,
         .host = b.resolveTargetQuery(.{ .abi = .musl }),
-        .kbtool = b.addExecutable(.{
-            .name = "kbtool",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/kbtool.zig"),
-                .target = b.graph.host,
-                .optimize = .fast,
-            }),
-        }),
+        .kbtool = addKbtool(b, .fast),
+        .header_tool = addKbtool(b, .debug),
         .shared = .{ .gpa = arena, .io = io },
     };
 
@@ -113,6 +107,17 @@ pub fn build(b: *Build) void {
     k.addUsbStep(bzimage, cpio_tool, musl_target, &.{ base_cpio, zig_cpio, icons_cpio }, append);
 }
 
+fn addKbtool(b: *Build, optimize: std.builtin.OptimizeMode) *Build.Step.Compile {
+    return b.addExecutable(.{
+        .name = "kbtool",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/kbtool.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+}
+
 const wifi_firmware = [_][2][]const u8{
     .{ "iwlwifi-bz-b0-fm-c0-c107.ucode", "75117e1bc7139e1aae3aff8af24a1118ad3f286e9473b547bedfde29868044d1" },
     .{ "iwlwifi-bz-b0-fm-c0.pnvm", "2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c" },
@@ -183,6 +188,7 @@ const Kernel = struct {
     objtree: []const u8,
     host: Build.ResolvedTarget,
     kbtool: *Build.Step.Compile,
+    header_tool: *Build.Step.Compile,
     config: Config = .{},
     shared: mk.Shared,
     kbuild: kb.Kbuild = undefined,
@@ -248,7 +254,15 @@ const Kernel = struct {
     }
 
     fn tool(k: *Kernel, command: []const u8) *Run {
-        const run = k.b.addRunArtifact(k.kbtool);
+        return k.runTool(k.kbtool, command);
+    }
+
+    fn headerTool(k: *Kernel, command: []const u8) *Run {
+        return k.runTool(k.header_tool, command);
+    }
+
+    fn runTool(k: *Kernel, exe: *Build.Step.Compile, command: []const u8) *Run {
+        const run = k.b.addRunArtifact(exe);
         run.setName(command);
         run.addArg(command);
         return run;
@@ -569,7 +583,7 @@ const Kernel = struct {
         const assembly = k.clang(k.b.fmt("CC {s}.s", .{stem}), flags, &.{ "-fverbose-asm", "-S" }, .{
             .tree = k.b.fmt("{s}.c", .{stem}),
         }, k.b.fmt("{s}.s", .{std.fs.path.basename(stem)}), trees);
-        const run = k.tool("offsets");
+        const run = k.headerTool("offsets");
         run.addArg(guard);
         run.addFileArg(assembly);
         return run.addOutputFileArg2(out, .{});
@@ -617,7 +631,7 @@ const Kernel = struct {
             \\
         , .{ version[0] * 65536 + version[1] * 256 + @min(version[2], 255), version[0], version[1], version[2] }));
         {
-            const run = k.tool("timeconst");
+            const run = k.headerTool("timeconst");
             run.addArg(c.string(a, "HZ"));
             t.put("include/generated/timeconst.h", run.addOutputFileArg2("timeconst.h", .{}));
         }
@@ -671,7 +685,7 @@ const Kernel = struct {
         const objects = &k.kbuild.tree.by_stem;
 
         {
-            const run = k.sh("arch/x86/kernel/cpu/mkcapflags.sh");
+            const run = k.headerTool("mkcapflags");
             const out = run.addOutputFileArg2("capflags.c", .{});
             run.addFileArg(k.src("arch/x86/include/asm/cpufeatures.h"));
             run.addFileArg(k.src("arch/x86/include/asm/vmxfeatures.h"));
@@ -682,7 +696,7 @@ const Kernel = struct {
         t.text("arch/x86/boot/compressed/.keep", "");
 
         if (objects.contains("lib/oid_registry")) {
-            const run = k.tool("oid-registry");
+            const run = k.headerTool("oid-registry");
             run.addFileArg(k.src("include/linux/oid_registry.h"));
             t.put("lib/oid_registry_data.c", run.addOutputFileArg2("oid_registry_data.c", .{}));
         }
@@ -732,7 +746,7 @@ const Kernel = struct {
             t.put("drivers/tty/vt/consolemap_deftbl.c", k.printed(exe, &.{k.src("drivers/tty/vt/cp437.uni")}, "consolemap_deftbl.c"));
         }
         if (objects.contains("net/wireless/shipped-certs")) {
-            const run = k.tool("regdb-certs");
+            const run = k.headerTool("regdb-certs");
             t.put("net/wireless/shipped-certs.c", run.addOutputFileArg2("shipped-certs.c", .{}));
             var m = k.kbuild.enter(&k.kbuild.top, "net/wireless");
             for (mk.split(b.allocator, m.expand("$(sort $(wildcard $(src)/certs/*.hex))"))) |f| run.addFileArg(.{ .cwd_relative = f });

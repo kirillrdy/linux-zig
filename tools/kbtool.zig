@@ -24,6 +24,7 @@ const Command = enum {
     modpost,
     fetch,
     @"oid-registry",
+    mkcapflags,
 };
 
 var io: Io = undefined;
@@ -60,6 +61,7 @@ pub fn main(init: std.process.Init) !void {
         .kallsyms => try kallsyms(rest),
         .modpost => try modpost(rest),
         .@"oid-registry" => try oidRegistry(rest),
+        .mkcapflags => try mkcapflags(rest),
         .fetch => try fetch(rest),
         .@"check-same" => {
             if (!mem.eql(u8, try read(rest[0]), try read(rest[1]))) fatal("{s}", .{rest[2]});
@@ -746,6 +748,45 @@ const Oid = struct {
         return false;
     }
 };
+
+fn mkcapflags(args: []const []const u8) !void {
+    var out: std.ArrayList(u8) = .empty;
+    const cpu = try read(args[1]);
+    try out.appendSlice(arena, "#ifndef _ASM_X86_CPUFEATURES_H\n#include <asm/cpufeatures.h>\n#endif\n\n");
+    try flagNames(&out, "x86_cap_flags[NCAPINTS*32]", "X86_FEATURE_", "", cpu);
+    try out.append(arena, '\n');
+    try flagNames(&out, "x86_bug_flags[NBUGINTS*32]", "X86_BUG_", " - NCAPINTS*32", cpu);
+    try out.appendSlice(arena, "\n#ifdef CONFIG_X86_VMX_FEATURE_NAMES\n#ifndef _ASM_X86_VMXFEATURES_H\n#include <asm/vmxfeatures.h>\n#endif\n");
+    try flagNames(&out, "x86_vmx_flags[NVMXINTS*32]", "VMX_FEATURE_", "", try read(args[2]));
+    try out.appendSlice(arena, "#endif /* CONFIG_X86_VMX_FEATURE_NAMES */\n");
+    try write(args[0], out.items);
+}
+
+fn flagNames(out: *std.ArrayList(u8), array: []const u8, prefix: []const u8, postfix: []const u8, header: []const u8) !void {
+    try out.print(arena, "const char * const {s} = {{\n", .{array});
+    const width: usize = if (postfix.len > 0) 48 else 40;
+    var lines = mem.splitScalar(u8, header, '\n');
+    while (lines.next()) |line| {
+        var rest = mem.trimStart(u8, line, " \t");
+        if (!mem.startsWith(u8, rest, "#")) continue;
+        rest = mem.trimStart(u8, rest[1..], " \t");
+        if (!mem.startsWith(u8, rest, "define")) continue;
+        rest = mem.trimStart(u8, rest["define".len..], " \t");
+        if (!mem.startsWith(u8, rest, prefix)) continue;
+        rest = rest[prefix.len..];
+        const name = rest[0 .. mem.indexOfAny(u8, rest, " \t") orelse continue];
+        const comment = mem.indexOf(u8, rest, "/*") orelse continue;
+        const text = mem.trimStart(u8, rest[comment + 2 ..], " \t");
+        if (!mem.startsWith(u8, text, "\"")) continue;
+        const end = mem.indexOfScalarPos(u8, text, 1, '"') orelse continue;
+        const value = try std.ascii.allocLowerString(arena, text[0 .. end + 1]);
+        try out.print(arena, "\t[{s}{s}{s}]", .{ prefix, name, postfix });
+        const used = prefix.len + name.len + postfix.len + 3;
+        try out.appendNTimes(arena, '\t', (width -| used) / 8);
+        try out.print(arena, " = {s},\n", .{value});
+    }
+    try out.appendSlice(arena, "};\n");
+}
 
 fn oidRegistry(args: []const []const u8) !void {
     var oids: std.ArrayList(Oid) = .empty;
