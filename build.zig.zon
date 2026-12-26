@@ -60,6 +60,10 @@
             .url = "git+https://github.com/kirillrdy/browser-zig.git#7c5b9fc2be12536a302cd66b063233c85c7575d5",
             .hash = "browser-0.1.0-9yyRCDrENQCgM02rmK3UDIEFDsDXqxWu2g4whETpVHNo",
         },
+        .zig_linux = .{
+            .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+            .hash = "N-V-__8AANUAURYFOLSr3_hHZ03930ELQN996v3R59CIPjQR",
+        },
     },
     .paths = .{""},
 }

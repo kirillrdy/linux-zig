@@ -44,7 +44,7 @@ const commands = [_]Command{
     .{ .name = "poweroff", .usage = "turn the machine off; also exit or Ctrl-D", .run = powerOff },
 };
 
-const default_env = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin", "HOME=/", "TERM=vt100" };
+const default_env = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin:/usr/bin", "HOME=/", "TERM=vt100" };
 var child_env: [*:null]const ?[*:0]const u8 = &default_env;
 
 const user_uid: linux.uid_t = 1000;
@@ -153,7 +153,7 @@ fn runInit() noreturn {
             e_logname.ptr,
             e_home.ptr,
             "SHELL=/bin/sh",
-            "PATH=/bin:/sbin",
+            "PATH=/bin:/sbin:/usr/bin",
             "TERM=vt100",
             "XDG_RUNTIME_DIR=/run/user/1000",
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/desktop-session.sock",
@@ -387,7 +387,7 @@ pub fn program(args: Args) void {
     var argv: [max_args + 1]?[*:0]const u8 = @splat(null);
     for (args, argv[0..args.len]) |a, *p| p.* = a.ptr;
     const has_slash = mem.indexOfScalar(u8, args[0], '/') != null;
-    for ([_][]const u8{ "/bin/", "/sbin/" }) |dir| {
+    for ([_][]const u8{ "/bin/", "/sbin/", "/usr/bin/" }) |dir| {
         var buf: [4096]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&buf, "{s}{s}", .{ if (has_slash) "" else dir, args[0] }, 0) catch break;
         const err = linux.errno(linux.execve(path, argv[0..max_args :null], child_env));
@@ -587,7 +587,7 @@ fn desktop(args: Args) void {
     const envp = [_:null]?[*:0]const u8{
         e_user.ptr,
         e_home.ptr,
-        "PATH=/bin:/sbin",
+        "PATH=/bin:/sbin:/usr/bin",
         "SHELL=/bin/sh",
         "TERM=vt100",
         e_rt.ptr,
