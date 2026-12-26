@@ -42,27 +42,35 @@ const commands = [_]Command{
     .{ .name = "poweroff", .usage = "turn the machine off; also exit or Ctrl-D", .run = powerOff },
 };
 
-pub fn main() void {
-    for ([_][3][:0]const u8{
-        .{ "proc", "/proc", "proc" },
-        .{ "sysfs", "/sys", "sysfs" },
-        .{ "devtmpfs", "/dev", "devtmpfs" },
-        .{ "tmpfs", "/tmp", "tmpfs" },
-    }) |m| {
-        _ = linux.mkdir(m[1], 0o755);
-        _ = ok(m[1], linux.mount(m[0], m[1], m[2], 0, 0));
-    }
-    openTerminal();
-    // Only warnings and worse may interrupt the prompt; dmesg has the rest.
-    const level = linux.open("/proc/sys/kernel/printk", .{ .ACCMODE = .WRONLY }, 0);
-    if (linux.errno(level) == .SUCCESS) {
-        _ = linux.write(@intCast(level), "5", 1);
-        _ = linux.close(@intCast(level));
-    }
+const default_env = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin", "HOME=/", "TERM=vt100" };
+var child_env: [*:null]const ?[*:0]const u8 = &default_env;
 
-    print("\n", .{});
-    uname(&.{});
-    print("Type 'help' for the commands.\n\n", .{});
+pub fn main(init: std.process.Init.Minimal) void {
+    const is_pid1 = linux.getpid() == 1;
+    if (!is_pid1 and init.environ.block.slice.len > 0) child_env = init.environ.block.slice.ptr;
+    if (is_pid1) {
+        for ([_][3][:0]const u8{
+            .{ "proc", "/proc", "proc" },
+            .{ "sysfs", "/sys", "sysfs" },
+            .{ "devtmpfs", "/dev", "devtmpfs" },
+            .{ "devpts", "/dev/pts", "devpts" },
+            .{ "tmpfs", "/tmp", "tmpfs" },
+        }) |m| {
+            _ = linux.mkdir(m[1], 0o755);
+            _ = ok(m[1], linux.mount(m[0], m[1], m[2], 0, 0));
+        }
+        openTerminal();
+        // Only warnings and worse may interrupt the prompt; dmesg has the rest.
+        const level = linux.open("/proc/sys/kernel/printk", .{ .ACCMODE = .WRONLY }, 0);
+        if (linux.errno(level) == .SUCCESS) {
+            _ = linux.write(@intCast(level), "5", 1);
+            _ = linux.close(@intCast(level));
+        }
+
+        print("\n", .{});
+        uname(&.{});
+        print("Type 'help' for the commands.\n\n", .{});
+    }
 
     var line: [4096]u8 = undefined;
     var terminal: linux.termios = undefined;
@@ -76,13 +84,13 @@ pub fn main() void {
         switch (linux.errno(n)) {
             .SUCCESS => {},
             .INTR => continue,
-            else => powerOff(&.{}),
+            else => if (is_pid1) powerOff(&.{}) else linux.exit_group(0),
         }
         if (n == 0) {
             print("\n", .{});
-            powerOff(&.{});
+            if (is_pid1) powerOff(&.{}) else linux.exit_group(0);
         }
-        execute(line[0 .. n + 1]);
+        execute(line[0 .. n + 1], is_pid1);
     }
 }
 
@@ -103,7 +111,7 @@ fn openTerminal() void {
 }
 
 /// Runs one line. The last byte of `line` is spare room for a terminator.
-fn execute(line: []u8) void {
+fn execute(line: []u8, is_pid1: bool) void {
     var words: [max_args][:0]const u8 = undefined;
     var args = split(line, &words) orelse return;
 
@@ -119,6 +127,8 @@ fn execute(line: []u8) void {
         }
     }
     if (args.len == 0) return;
+
+    if (mem.eql(u8, args[0], "exit") and !is_pid1) linux.exit_group(0);
 
     const command: ?Command = for (commands) |c| {
         if (mem.eql(u8, c.name, args[0])) break c;
@@ -199,12 +209,11 @@ fn split(line: []u8, words: *[max_args][:0]const u8) ?Args {
 pub fn program(args: Args) void {
     var argv: [max_args + 1]?[*:0]const u8 = @splat(null);
     for (args, argv[0..args.len]) |a, *p| p.* = a.ptr;
-    const envp = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin", "HOME=/", "TERM=vt100" };
     const has_slash = mem.indexOfScalar(u8, args[0], '/') != null;
     for ([_][]const u8{ "/bin/", "/sbin/" }) |dir| {
         var buf: [4096]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&buf, "{s}{s}", .{ if (has_slash) "" else dir, args[0] }, 0) catch break;
-        const err = linux.errno(linux.execve(path, argv[0..max_args :null], &envp));
+        const err = linux.errno(linux.execve(path, argv[0..max_args :null], child_env));
         if (err != .NOENT) return print("{s}: {t}\n", .{ args[0], err });
     }
     print("{s}: not found; try 'help'\n", .{args[0]});
@@ -388,6 +397,7 @@ fn desktop(args: Args) void {
         const envp = [_:null]?[*:0]const u8{
             "PATH=/bin:/sbin",
             "HOME=/",
+            "SHELL=/bin/sh",
             "TERM=vt100",
             "XDG_RUNTIME_DIR=/tmp/xdg-runtime",
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/desktop-session.sock",

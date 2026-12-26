@@ -48,6 +48,18 @@
             .url = "https://download.gnome.org/sources/adwaita-fonts/49/adwaita-fonts-49.0.tar.xz",
             .hash = "N-V-__8AALqQdQCDjhbd5h6ifX7PAPULxdYJ-L-to2jMu_we",
         },
+        .liberation_fonts = .{
+            .url = "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
+            .hash = "N-V-__8AAJ2zQgClfH6xXskc5AbOSJORHz42XpIzT7AgZ9IG",
+        },
+        .terminal_zig = .{
+            .url = "git+https://github.com/kirillrdy/terminal-zig.git#2adacb1009a6d4ce215bb10091145be55b3c97d5",
+            .hash = "terminal-0.1.0-k_XgDuWeBAARg0LMsLmbZKts2A6hJh5mT0NzrwRRbr2E",
+        },
+        .browser_zig = .{
+            .url = "git+https://github.com/kirillrdy/browser-zig.git#7c5b9fc2be12536a302cd66b063233c85c7575d5",
+            .hash = "browser-0.1.0-9yyRCDrENQCgM02rmK3UDIEFDsDXqxWu2g4whETpVHNo",
+        },
     },
     .paths = .{""},
 }

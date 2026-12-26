@@ -6,7 +6,7 @@ with the clang and LLD inside Zig 0.17.1 as the only compiler and linker.
     zig build defconfig   # write .config (one is already included)
     zig build             # kernel and modules in zig-out/
     zig build run         # boot it in QEMU into a small shell
-    zig build desktop     # static desktop-zig and dbus-broker in zig-out/bin/
+    zig build desktop     # static desktop-zig, dbus-broker, terminal and browser
 
 `run` first builds QEMU (below); `-Dqemu=/path/to/it` uses another one, and
 `-Ddisplay=` picks the QEMU display (default `vnc=127.0.0.1:0`, or `none`).
@@ -14,10 +14,10 @@ The shell is `tools/init.zig`; type `help` in it, or `desktop` to start
 `desktop-zig`. `poweroff` or Ctrl-D ends the VM, and Ctrl-A X kills QEMU.
 
 The first build downloads the sources of the kernel, elfutils, wpa_supplicant,
-libnl, `desktop-zig`, Wayland protocols, libxkbcommon, Vulkan headers and
-Adwaita fonts, pinned by hash in `build.zig.zon`. Besides Zig it needs `sh`,
-`awk` and `sed`. It does not need make, gcc, binutils, flex, bison, bc, perl,
-openssl or libelf.
+libnl, `desktop-zig`, `terminal-zig`, `browser-zig`, Wayland protocols,
+libxkbcommon, Vulkan headers and Adwaita fonts, pinned by hash in
+`build.zig.zon`. Besides Zig it needs `sh`, `awk` and `sed`. It does not need
+make, gcc, binutils, flex, bison, bc, perl, openssl or libelf.
 
 `zig build` installs:
 
@@ -77,6 +77,13 @@ GPU driver or Mesa, `tools/softvk.zig` links a static Vulkan 1.3 software
 rasterizer directly into `desktop-zig` and draws into DRM dumb buffers
 (`efidrm` on UEFI hardware, `virtio-gpu` in QEMU).
 
+`terminal-zig` (`/bin/terminal`, also linked as `/bin/ghostty` for
+`Super+Return`) and `browser-zig` (`/bin/browser`, with Mozilla CA root
+certificates at `/etc/ssl/certs/ca-certificates.crt`) are bundled with
+`.desktop` entries in `/usr/share/applications/` so both appear in the desktop
+overview launcher. Inside `terminal`, `/bin/sh` runs `tools/init.zig` in
+non-PID-1 shell mode on a PTY.
+
 In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
 `-Dqemu=/path/to/qemu -Ddisplay=gtk`).
 
@@ -89,8 +96,9 @@ In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
 - `tools/kbtool.zig` replaces nm, objcopy, strip, gzip and some kernel scripts.
 - `build/wpa.zig` builds wpa_supplicant and libnl for the USB image, and
   `tools/net.zig` is the network part of the shell, `tools/init.zig`.
-- `build/desktop.zig` builds a static `desktop-zig` from the pinned repository
-  with `tools/softvk.zig`, `tools/dbus.zig`, `build/us.xkb` and Adwaita fonts.
+- `build/desktop.zig` builds static `desktop-zig`, `terminal-zig` and
+  `browser-zig` from the pinned repositories with `tools/softvk.zig`,
+  `tools/dbus.zig`, `build/us.xkb` and Adwaita fonts.
 - `tools/kconfig.zig` parses Kconfig files, which the kernel does with flex and
   bison. The rest of Kconfig is the kernel's own code.
 

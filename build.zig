@@ -116,7 +116,7 @@ pub fn build(b: *Build) void {
             if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
     }
 
-    const bundle = desktop.build(b, k.desktopTarget());
+    const bundle = desktop.build(b, k.desktopTarget(), k.kbtool);
     k.addDesktopStep(bundle);
     k.addRunStep(image, bundle, qemu, display, append);
     k.addUsbStep(image, bundle, append);
@@ -1237,6 +1237,7 @@ const Kernel = struct {
 
     /// A path in the initrd and the contents.
     const File = desktop.File;
+    const Symlink = desktop.Symlink;
 
     fn desktopTarget(k: *Kernel) Build.ResolvedTarget {
         return k.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .none, .cpu_model = .baseline });
@@ -1244,13 +1245,15 @@ const Kernel = struct {
 
     fn addDesktopStep(k: *Kernel, bundle: desktop.Bundle) void {
         const b = k.b;
-        const step = b.step("desktop", "Build static desktop-zig and dbus-broker into zig-out/bin");
+        const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal and browser into zig-out/bin");
         step.dependOn(&b.addInstallArtifact(bundle.exe, .{}).step);
         step.dependOn(&b.addInstallArtifact(bundle.dbus, .{}).step);
+        step.dependOn(&b.addInstallArtifact(bundle.terminal, .{}).step);
+        step.dependOn(&b.addInstallArtifact(bundle.browser, .{}).step);
     }
 
     /// The shell of tools/init.zig and extra files for it.
-    fn buildInitrd(k: *Kernel, files: []const File) LazyPath {
+    fn buildInitrd(k: *Kernel, files: []const File, symlinks: []const Symlink) LazyPath {
         const b = k.b;
         const init_exe = b.addExecutable(.{
             .name = "init",
@@ -1272,6 +1275,9 @@ const Kernel = struct {
         for (files) |f| {
             list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
             cpio.addFileInput(f[1]);
+        }
+        for (symlinks) |s| {
+            list.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
         }
         return initrd;
     }
@@ -1311,7 +1317,7 @@ const Kernel = struct {
         });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(k.buildInitrd(bundle.files));
+        qemu.addFileArg(k.buildInitrd(bundle.files, bundle.symlinks));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1364,7 +1370,7 @@ const Kernel = struct {
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", k.buildInitrd(files.items) },
+            .{ "INITRD.IMG=", k.buildInitrd(files.items, bundle.symlinks) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);

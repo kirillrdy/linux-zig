@@ -9,6 +9,10 @@ const Build = std.Build;
 const LazyPath = Build.LazyPath;
 
 pub const File = struct { []const u8, LazyPath };
+pub const Symlink = struct { []const u8, []const u8 };
+
+const ca_bundle_url = "https://curl.se/ca/cacert-2026-12-03.pem";
+const ca_bundle_sha256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12";
 
 const wayland_protocol_files = [_][]const u8{
     "unstable/xdg-output/xdg-output-unstable-v1.xml",
@@ -43,6 +47,21 @@ const font_files = [_][2][]const u8{
     .{ "mono/AdwaitaMono-BoldItalic.ttf", "/usr/share/fonts/Adwaita/AdwaitaMono-BoldItalic.ttf" },
 };
 
+const liberation_font_files = [_][]const u8{
+    "LiberationSans-Regular.ttf",
+    "LiberationSans-Bold.ttf",
+    "LiberationSans-Italic.ttf",
+    "LiberationSans-BoldItalic.ttf",
+    "LiberationSerif-Regular.ttf",
+    "LiberationSerif-Bold.ttf",
+    "LiberationSerif-Italic.ttf",
+    "LiberationSerif-BoldItalic.ttf",
+    "LiberationMono-Regular.ttf",
+    "LiberationMono-Bold.ttf",
+    "LiberationMono-Italic.ttf",
+    "LiberationMono-BoldItalic.ttf",
+};
+
 const icon_files = [_][]const u8{
     "antigravity-usage-symbolic.svg",
     "claude-usage-symbolic.svg",
@@ -54,7 +73,10 @@ const icon_files = [_][]const u8{
 pub const Bundle = struct {
     exe: *Build.Step.Compile,
     dbus: *Build.Step.Compile,
+    terminal: *Build.Step.Compile,
+    browser: *Build.Step.Compile,
     files: []const File,
+    symlinks: []const Symlink,
 };
 
 fn depRoot(b: *Build, name: []const u8) LazyPath {
@@ -67,7 +89,7 @@ fn depRoot(b: *Build, name: []const u8) LazyPath {
     std.debug.panic("missing dependency '{s}'", .{name});
 }
 
-pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
+pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compile) Bundle {
     const src_root = depRoot(b, "desktop_zig");
     const wayland = b.dependency("wayland", .{});
     const wp = b.dependency("wayland_protocols", .{});
@@ -75,6 +97,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     const xkb = b.dependency("libxkbcommon", .{});
     const vk_headers = b.dependency("vulkan_headers", .{});
     const fonts = b.dependency("adwaita_fonts", .{});
+    const liberation = b.dependency("liberation_fonts", .{});
 
     const optimize: std.builtin.OptimizeMode = .safe;
 
@@ -235,6 +258,16 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
         .linkage = .static,
     });
 
+    const terminal = b.dependency("terminal_zig", .{
+        .target = target,
+        .optimize = .fast,
+    }).artifact("terminal");
+
+    const browser = b.dependency("browser_zig", .{
+        .target = target,
+        .optimize = .fast,
+    }).artifact("browser");
+
     const wallpaper_gen = b.addExecutable(.{
         .name = "wallpaper",
         .root_module = b.createModule(.{
@@ -246,12 +279,70 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     const wallpaper_cmd = b.addRunArtifact(wallpaper_gen);
     const wallpaper = wallpaper_cmd.addOutputFileArg("wallpaper.png");
 
+    const fetch_ca = b.addRunArtifact(kbtool);
+    fetch_ca.setName("fetch cacert.pem");
+    fetch_ca.addArg("fetch");
+    const ca_bundle = fetch_ca.addOutputFileArg2("ca-certificates.crt", .{});
+    fetch_ca.addArgs(&.{ ca_bundle_url, ca_bundle_sha256 });
+
+    const assets = b.addWriteFiles();
+    const terminal_desktop = assets.add("terminal.desktop",
+        \\[Desktop Entry]
+        \\Type=Application
+        \\Name=Terminal
+        \\Comment=Run shell commands
+        \\Exec=/bin/terminal
+        \\Icon=terminal
+        \\Categories=System;TerminalEmulator;
+        \\
+    );
+    const browser_desktop = assets.add("browser.desktop",
+        \\[Desktop Entry]
+        \\Type=Application
+        \\Name=Browser
+        \\Comment=Browse the web
+        \\Exec=/bin/browser
+        \\Icon=browser
+        \\Categories=Network;WebBrowser;
+        \\
+    );
+    const terminal_icon = assets.add("terminal.svg",
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        \\  <rect x="4" y="8" width="56" height="48" rx="8" fill="#1e222a" stroke="#4c566a" stroke-width="2"/>
+        \\  <path d="M16 24l10 8-10 8" fill="none" stroke="#88c0d0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        \\  <line x1="30" y1="40" x2="46" y2="40" stroke="#eceff4" stroke-width="4" stroke-linecap="round"/>
+        \\</svg>
+        \\
+    );
+    const browser_icon = assets.add("browser.svg",
+        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        \\  <circle cx="32" cy="32" r="26" fill="#2e5984" stroke="#88c0d0" stroke-width="2.5"/>
+        \\  <ellipse cx="32" cy="32" rx="12" ry="26" fill="none" stroke="#d8dee9" stroke-width="2.5"/>
+        \\  <line x1="6" y1="32" x2="58" y2="32" stroke="#d8dee9" stroke-width="2.5"/>
+        \\  <path d="M10 20h44M10 44h44" fill="none" stroke="#d8dee9" stroke-width="2"/>
+        \\</svg>
+        \\
+    );
+
     var list: std.ArrayList(File) = .empty;
     list.append(b.allocator, .{ "/bin/desktop-zig", exe.getEmittedBin() }) catch @panic("OOM");
     list.append(b.allocator, .{ "/bin/dbus-broker", dbus_broker.getEmittedBin() }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/bin/terminal", terminal.getEmittedBin() }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/bin/browser", browser.getEmittedBin() }) catch @panic("OOM");
     list.append(b.allocator, .{ "/usr/share/wallpaper.png", wallpaper }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/usr/share/applications/terminal.desktop", terminal_desktop }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/usr/share/applications/browser.desktop", browser_desktop }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/usr/share/icons/hicolor/scalable/apps/terminal.svg", terminal_icon }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/usr/share/icons/hicolor/scalable/apps/browser.svg", browser_icon }) catch @panic("OOM");
+    list.append(b.allocator, .{ "/etc/ssl/certs/ca-certificates.crt", ca_bundle }) catch @panic("OOM");
     for (font_files) |f| {
         list.append(b.allocator, .{ f[1], fonts.path(f[0]) }) catch @panic("OOM");
+    }
+    for (liberation_font_files) |name| {
+        list.append(b.allocator, .{
+            b.fmt("/usr/share/fonts/Liberation/{s}", .{name}),
+            liberation.path(name),
+        }) catch @panic("OOM");
     }
     for (icon_files) |name| {
         list.append(b.allocator, .{
@@ -260,9 +351,17 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
         }) catch @panic("OOM");
     }
 
+    const symlinks = b.allocator.dupe(Symlink, &.{
+        .{ "/bin/sh", "/init" },
+        .{ "/bin/ghostty", "/bin/terminal" },
+    }) catch @panic("OOM");
+
     return .{
         .exe = exe,
         .dbus = dbus_broker,
+        .terminal = terminal,
+        .browser = browser,
         .files = list.items,
+        .symlinks = symlinks,
     };
 }
