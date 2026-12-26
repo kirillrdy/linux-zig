@@ -12,7 +12,7 @@ zig build desktop     # static desktop-zig, dbus-broker, terminal, browser
 zig build defconfig   # write .config (one is included); also olddefconfig/oldconfig/allnoconfig
 ```
 
-Run `zig build --help` for options (`-Dconfig=`, `-Dsource=`, `-Ddisplay=`, `-Duser=`, `-Dappend=`, `-Dtimestamp=`).
+Run `zig build --help` for options (`-Dqemu=`, `-Ddisplay=`, `-Dappend=`).
 
 ## Guest Environment
 

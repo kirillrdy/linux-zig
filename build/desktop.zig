@@ -133,30 +133,22 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
     });
     wayland_gen.root_module.addImport("xml", xml);
 
-    const client_cmd = b.addRunArtifact(wayland_gen);
-    const client_src = client_cmd.addOutputFileArg("wayland-client.zig");
-    client_cmd.addFileArg(wayland.path("protocol/wayland.xml"));
-    for (wayland_protocol_files) |p| client_cmd.addFileArg(wp.path(p));
-    for (wlr_protocol_files) |p| client_cmd.addFileArg(wlr.path(p));
-    const wayland_client = b.createModule(.{
-        .root_source_file = client_src,
-        .target = target,
-        .optimize = optimize,
-    });
-    wayland_client.addImport("wayland-wire", wire);
-
-    const server_cmd = b.addRunArtifact(wayland_gen);
-    server_cmd.addArg("--server");
-    const server_src = server_cmd.addOutputFileArg("wayland-server.zig");
-    server_cmd.addFileArg(wayland.path("protocol/wayland.xml"));
-    for (wayland_protocol_files) |p| server_cmd.addFileArg(wp.path(p));
-    for (wlr_protocol_files) |p| server_cmd.addFileArg(wlr.path(p));
-    const wayland_server = b.createModule(.{
-        .root_source_file = server_src,
-        .target = target,
-        .optimize = optimize,
-    });
-    wayland_server.addImport("wayland-server-wire", wire_server);
+    var wayland_mods: [2]*Build.Module = undefined;
+    for ([_]struct { bool, []const u8, []const u8, *Build.Module }{
+        .{ false, "wayland-client.zig", "wayland-wire", wire },
+        .{ true, "wayland-server.zig", "wayland-server-wire", wire_server },
+    }, 0..) |cfg, idx| {
+        const cmd = b.addRunArtifact(wayland_gen);
+        if (cfg[0]) cmd.addArg("--server");
+        const src = cmd.addOutputFileArg(cfg[1]);
+        cmd.addFileArg(wayland.path("protocol/wayland.xml"));
+        for (wayland_protocol_files) |p| cmd.addFileArg(wp.path(p));
+        for (wlr_protocol_files) |p| cmd.addFileArg(wlr.path(p));
+        wayland_mods[idx] = b.createModule(.{ .root_source_file = src, .target = target, .optimize = optimize });
+        wayland_mods[idx].addImport(cfg[2], cfg[3]);
+    }
+    const wayland_client = wayland_mods[0];
+    const wayland_server = wayland_mods[1];
 
     const keysym_gen = b.addExecutable(.{
         .name = "keysym-tables",
@@ -325,31 +317,25 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
     );
 
     var list: std.ArrayList(File) = .empty;
-    list.append(b.allocator, .{ "/bin/desktop-zig", exe.getEmittedBin() }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/bin/dbus-broker", dbus_broker.getEmittedBin() }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/bin/terminal", terminal.getEmittedBin() }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/bin/browser", browser.getEmittedBin() }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/usr/share/wallpaper.png", wallpaper }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/usr/share/applications/terminal.desktop", terminal_desktop }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/usr/share/applications/browser.desktop", browser_desktop }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/usr/share/icons/hicolor/scalable/apps/terminal.svg", terminal_icon }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/usr/share/icons/hicolor/scalable/apps/browser.svg", browser_icon }) catch @panic("OOM");
-    list.append(b.allocator, .{ "/etc/ssl/certs/ca-certificates.crt", ca_bundle }) catch @panic("OOM");
-    for (font_files) |f| {
-        list.append(b.allocator, .{ f[1], fonts.path(f[0]) }) catch @panic("OOM");
-    }
-    for (liberation_font_files) |name| {
-        list.append(b.allocator, .{
-            b.fmt("/usr/share/fonts/Liberation/{s}", .{name}),
-            liberation.path(name),
-        }) catch @panic("OOM");
-    }
-    for (icon_files) |name| {
-        list.append(b.allocator, .{
-            b.fmt("/usr/share/icons/hicolor/scalable/status/{s}", .{name}),
-            src_root.path(b, b.fmt("desktop-icons/{s}", .{name})),
-        }) catch @panic("OOM");
-    }
+    list.appendSlice(b.allocator, &.{
+        .{ "/bin/desktop-zig", exe.getEmittedBin() },
+        .{ "/bin/dbus-broker", dbus_broker.getEmittedBin() },
+        .{ "/bin/terminal", terminal.getEmittedBin() },
+        .{ "/bin/browser", browser.getEmittedBin() },
+        .{ "/usr/share/wallpaper.png", wallpaper },
+        .{ "/usr/share/applications/terminal.desktop", terminal_desktop },
+        .{ "/usr/share/applications/browser.desktop", browser_desktop },
+        .{ "/usr/share/icons/hicolor/scalable/apps/terminal.svg", terminal_icon },
+        .{ "/usr/share/icons/hicolor/scalable/apps/browser.svg", browser_icon },
+        .{ "/etc/ssl/certs/ca-certificates.crt", ca_bundle },
+    }) catch @panic("OOM");
+    for (font_files) |f| list.append(b.allocator, .{ f[1], fonts.path(f[0]) }) catch @panic("OOM");
+    for (liberation_font_files) |name| list.append(b.allocator, .{
+        b.fmt("/usr/share/fonts/Liberation/{s}", .{name}), liberation.path(name),
+    }) catch @panic("OOM");
+    for (icon_files) |name| list.append(b.allocator, .{
+        b.fmt("/usr/share/icons/hicolor/scalable/status/{s}", .{name}), src_root.path(b, b.fmt("desktop-icons/{s}", .{name})),
+    }) catch @panic("OOM");
 
     const symlinks = b.allocator.dupe(Symlink, &.{
         .{ "/bin/sh", "/init" },

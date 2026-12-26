@@ -67,8 +67,6 @@ const Client = struct {
 
 const Broker = struct {
     gpa: mem.Allocator,
-    sys_listen: i32,
-    ses_listen: i32,
     clients: std.ArrayList(*Client) = .empty,
     sys_names: std.ArrayList(NameOwner) = .empty,
     ses_names: std.ArrayList(NameOwner) = .empty,
@@ -220,7 +218,7 @@ const Broker = struct {
             const data = client.in_buf.items;
             const body_len = mem.readInt(u32, data[4..8], .little);
             const fields_len = mem.readInt(u32, data[12..16], .little);
-            const header_len = align8(16 + @as(usize, fields_len));
+            const header_len = alignUp(16 + @as(usize, fields_len), 8);
             const total_len = header_len + @as(usize, body_len);
             if (data.len < total_len) return;
 
@@ -575,7 +573,6 @@ const ParsedMsg = struct {
     error_name: ?[]const u8 = null,
     reply_serial: ?u32 = null,
     destination: ?[]const u8 = null,
-    sender: ?[]const u8 = null,
     signature: ?[]const u8 = null,
     unix_fds: u32 = 0,
 };
@@ -604,7 +601,6 @@ fn parseMessage(raw: []const u8, header_len: usize) ?ParsedMsg {
                 Field.member => msg.member = val,
                 Field.error_name => msg.error_name = val,
                 Field.destination => msg.destination = val,
-                Field.sender => msg.sender = val,
                 else => {},
             }
         } else if (mem.eql(u8, sig, "g")) {
@@ -757,12 +753,8 @@ const Encoder = struct {
 
 // ------------------------------------------------------------------ sockets
 
-fn align8(n: usize) usize {
-    return (n + 7) & ~@as(usize, 7);
-}
-
-fn cmsgAlign(n: usize) usize {
-    return (n + @sizeOf(usize) - 1) & ~@as(usize, @sizeOf(usize) - 1);
+fn alignUp(n: usize, a: usize) usize {
+    return (n + a - 1) & ~(a - 1);
 }
 
 const CmsgHdr = extern struct {
@@ -777,7 +769,7 @@ fn extractCmsgFds(gpa: mem.Allocator, buf: []const u8, controllen: usize, out: *
         const hdr: *const CmsgHdr = @ptrCast(@alignCast(buf.ptr + off));
         if (hdr.len < @sizeOf(CmsgHdr) or off + hdr.len > controllen) break;
         if (hdr.level == linux.SOL.SOCKET and hdr.type == 1) { // SCM_RIGHTS
-            const data_start = off + cmsgAlign(@sizeOf(CmsgHdr));
+            const data_start = off + alignUp(@sizeOf(CmsgHdr), @sizeOf(usize));
             const data_end = off + hdr.len;
             var p = data_start;
             while (p + @sizeOf(i32) <= data_end) : (p += @sizeOf(i32)) {
@@ -787,7 +779,7 @@ fn extractCmsgFds(gpa: mem.Allocator, buf: []const u8, controllen: usize, out: *
                 };
             }
         }
-        off += cmsgAlign(hdr.len);
+        off += alignUp(hdr.len, @sizeOf(usize));
     }
 }
 
@@ -807,7 +799,7 @@ fn sendAll(fd: i32, data: []const u8, fds: []const i32) bool {
             .flags = 0,
         };
         if (!fds_sent and fds.len > 0) {
-            const hdr_len = cmsgAlign(@sizeOf(CmsgHdr));
+            const hdr_len = alignUp(@sizeOf(CmsgHdr), @sizeOf(usize));
             const data_len = fds.len * @sizeOf(i32);
             const total = hdr_len + data_len;
             if (total <= cmsg_buf.len) {
@@ -817,7 +809,7 @@ fn sendAll(fd: i32, data: []const u8, fds: []const i32) bool {
                     mem.writeInt(i32, cmsg_buf[hdr_len + i * 4 ..][0..4], f, .little);
                 }
                 msg.control = &cmsg_buf;
-                msg.controllen = @intCast(cmsgAlign(total));
+                msg.controllen = @intCast(alignUp(total, @sizeOf(usize)));
             }
         }
         const rc = linux.sendmsg(fd, &msg, linux.MSG.NOSIGNAL);
@@ -887,11 +879,7 @@ pub fn main() void {
         _ = linux.unlink(session_socket_path);
     }
 
-    var broker: Broker = .{
-        .gpa = std.heap.page_allocator,
-        .sys_listen = sys_fd,
-        .ses_listen = ses_fd,
-    };
+    var broker: Broker = .{ .gpa = std.heap.page_allocator };
 
     var pfds: std.ArrayList(linux.pollfd) = .empty;
     while (!stop_requested) {

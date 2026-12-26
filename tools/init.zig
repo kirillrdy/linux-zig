@@ -50,35 +50,12 @@ var child_env: [*:null]const ?[*:0]const u8 = &default_env;
 const user_uid: linux.uid_t = 1000;
 const user_gid: linux.gid_t = 1000;
 
-const UserInfo = struct {
-    name: []const u8,
-    home: []const u8,
-};
+fn exists(path: [:0]const u8) bool {
+    return linux.errno(linux.access(path, 0)) == .SUCCESS;
+}
 
-fn lookupUser(uid: linux.uid_t, name_buf: []u8, home_buf: []u8) UserInfo {
-    var file_buf: [2048]u8 = undefined;
-    const text = readFile("/etc/passwd", &file_buf);
-    var lines = mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        var fields = mem.splitScalar(u8, line, ':');
-        const name = fields.next() orelse continue;
-        _ = fields.next() orelse continue; // x
-        const uid_str = fields.next() orelse continue;
-        _ = fields.next() orelse continue; // gid
-        _ = fields.next() orelse continue; // gecos
-        const home = fields.next() orelse continue;
-        const parsed = std.fmt.parseInt(linux.uid_t, uid_str, 10) catch continue;
-        if (parsed == uid) {
-            const nlen = @min(name.len, name_buf.len);
-            const hlen = @min(home.len, home_buf.len);
-            @memcpy(name_buf[0..nlen], name[0..nlen]);
-            @memcpy(home_buf[0..hlen], home[0..hlen]);
-            return .{ .name = name_buf[0..nlen], .home = home_buf[0..hlen] };
-        }
-    }
-    if (uid == 0) return .{ .name = "root", .home = "/root" };
-    return .{ .name = "user", .home = "/home/user" };
+fn dbusReady() bool {
+    return exists("/run/dbus/system_bus_socket") and exists("/tmp/desktop-session.sock");
 }
 
 fn runInit() noreturn {
@@ -97,16 +74,10 @@ fn runInit() noreturn {
     _ = linux.chmod("/tmp", 0o1777);
     _ = linux.chmod("/dev/ptmx", 0o666);
 
-    var name_buf: [64]u8 = undefined;
-    var home_buf: [128]u8 = undefined;
-    const u = lookupUser(user_uid, &name_buf, &home_buf);
-    var home_z_buf: [130]u8 = undefined;
-    const home_z = std.fmt.bufPrintSentinel(&home_z_buf, "{s}", .{u.home}, 0) catch "/home/user";
-
     _ = linux.mkdir("/root", 0o700);
     _ = linux.mkdir("/home", 0o755);
-    _ = linux.mkdir(home_z, 0o755);
-    _ = linux.chown(home_z, user_uid, user_gid);
+    _ = linux.mkdir("/home/user", 0o755);
+    _ = linux.chown("/home/user", user_uid, user_gid);
     _ = linux.mkdir("/run/dbus", 0o755);
     _ = linux.mkdir("/run/user", 0o755);
     _ = linux.mkdir("/run/user/1000", 0o700);
@@ -122,7 +93,7 @@ fn runInit() noreturn {
 
     print("\n", .{});
     uname(&.{});
-    print("Type 'help' for the commands. Running as '{s}'; use 'sudo' for root.\n\n", .{u.name});
+    print("Type 'help' for the commands. Running as 'user'; use 'sudo' for root.\n\n", .{});
 
     net.autoStart();
     const broker_pid = startDbusBroker();
@@ -139,19 +110,13 @@ fn runInit() noreturn {
         _ = linux.setgroups(groups.len, &groups);
         _ = linux.setresgid(user_gid, user_gid, user_gid);
         _ = linux.setresuid(user_uid, user_uid, user_uid);
-        _ = linux.chdir(home_z);
+        _ = linux.chdir("/home/user");
 
-        var env_user: [96]u8 = undefined;
-        var env_logname: [96]u8 = undefined;
-        var env_home: [160]u8 = undefined;
-        const e_user = std.fmt.bufPrintSentinel(&env_user, "USER={s}", .{u.name}, 0) catch "USER=user";
-        const e_logname = std.fmt.bufPrintSentinel(&env_logname, "LOGNAME={s}", .{u.name}, 0) catch "LOGNAME=user";
-        const e_home = std.fmt.bufPrintSentinel(&env_home, "HOME={s}", .{u.home}, 0) catch "HOME=/home/user";
         const argv = [_:null]?[*:0]const u8{"/bin/sh"};
         const envp = [_:null]?[*:0]const u8{
-            e_user.ptr,
-            e_logname.ptr,
-            e_home.ptr,
+            "USER=user",
+            "LOGNAME=user",
+            "HOME=/home/user",
             "SHELL=/bin/sh",
             "PATH=/bin:/sbin:/usr/bin",
             "TERM=vt100",
@@ -181,8 +146,7 @@ fn runInit() noreturn {
 }
 
 fn startDbusBroker() ?linux.pid_t {
-    var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(linux.AT.FDCWD, "/bin/dbus-broker", 0, .{ .TYPE = true }, &st)) != .SUCCESS) return null;
+    if (!exists("/bin/dbus-broker")) return null;
     _ = linux.unlink("/run/dbus/system_bus_socket");
     _ = linux.unlink("/tmp/desktop-session.sock");
     const pid = linux.fork();
@@ -193,13 +157,8 @@ fn startDbusBroker() ?linux.pid_t {
         _ = linux.execve("/bin/dbus-broker", &argv, &envp);
         linux.exit_group(1);
     }
-    var i: usize = 0;
-    while (i < 50) : (i += 1) {
-        var st1: linux.Statx = undefined;
-        var st2: linux.Statx = undefined;
-        const ok1 = linux.errno(linux.statx(linux.AT.FDCWD, "/run/dbus/system_bus_socket", 0, .{ .TYPE = true }, &st1)) == .SUCCESS;
-        const ok2 = linux.errno(linux.statx(linux.AT.FDCWD, "/tmp/desktop-session.sock", 0, .{ .TYPE = true }, &st2)) == .SUCCESS;
-        if (ok1 and ok2) break;
+    for (0..50) |_| {
+        if (dbusReady()) break;
         const ts: linux.timespec = .{ .sec = 0, .nsec = 20_000_000 };
         _ = linux.nanosleep(&ts, null);
     }
@@ -231,11 +190,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     const ign: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(.INT, &ign, null);
 
-    var name_buf: [64]u8 = undefined;
-    var home_buf: [128]u8 = undefined;
     const uid = linux.getuid();
-    const u = lookupUser(uid, &name_buf, &home_buf);
-
     var line: [4096]u8 = undefined;
     var terminal: linux.termios = undefined;
     const has_terminal = linux.errno(linux.tcgetattr(0, &terminal)) == .SUCCESS;
@@ -243,11 +198,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         // A command may have been interrupted while it had echo turned off.
         if (has_terminal) _ = linux.tcsetattr(0, .NOW, &terminal);
         var dir: [4096]u8 = undefined;
-        if (uid == 0) {
-            print("{s} # ", .{cwd(&dir)});
-        } else {
-            print("{s} {s} $ ", .{ u.name, cwd(&dir) });
-        }
+        if (uid == 0) print("{s} # ", .{cwd(&dir)}) else print("user {s} $ ", .{cwd(&dir)});
         const n = linux.read(0, &line, line.len - 1);
         switch (linux.errno(n)) {
             .SUCCESS => {},
@@ -462,16 +413,8 @@ fn echo(args: Args) void {
 }
 
 fn cd(args: Args) void {
-    if (args.len > 0) {
-        _ = ok(args[0], linux.chdir(args[0]));
-        return;
-    }
-    var name_buf: [64]u8 = undefined;
-    var home_buf: [128]u8 = undefined;
-    const u = lookupUser(linux.getuid(), &name_buf, &home_buf);
-    var z_buf: [130]u8 = undefined;
-    const home = std.fmt.bufPrintSentinel(&z_buf, "{s}", .{u.home}, 0) catch "/";
-    _ = ok(home, linux.chdir(home));
+    const dir: [:0]const u8 = if (args.len > 0) args[0] else if (linux.getuid() == 0) "/root" else "/home/user";
+    _ = ok(dir, linux.chdir(dir));
 }
 
 fn pwd(_: Args) void {
@@ -501,11 +444,8 @@ fn ps(_: Args) void {
 
 fn id(_: Args) void {
     const uid = linux.getuid();
-    const gid = linux.getgid();
-    var name_buf: [64]u8 = undefined;
-    var home_buf: [128]u8 = undefined;
-    const u = lookupUser(uid, &name_buf, &home_buf);
-    print("uid={d}({s}) gid={d}({s})\n", .{ uid, u.name, gid, u.name });
+    const name = if (uid == 0) "root" else "user";
+    print("uid={d}({s}) gid={d}({s})\n", .{ uid, name, linux.getgid(), name });
 }
 
 fn kill(args: Args) void {
@@ -544,21 +484,11 @@ fn uptime(_: Args) void {
 }
 
 fn desktop(args: Args) void {
-    var st1: linux.Statx = undefined;
-    var st2: linux.Statx = undefined;
-    const ok1 = linux.errno(linux.statx(linux.AT.FDCWD, "/run/dbus/system_bus_socket", 0, .{ .TYPE = true }, &st1)) == .SUCCESS;
-    const ok2 = linux.errno(linux.statx(linux.AT.FDCWD, "/tmp/desktop-session.sock", 0, .{ .TYPE = true }, &st2)) == .SUCCESS;
+    const is_root = linux.getuid() == 0;
     var own_broker: ?linux.pid_t = null;
-    if (!ok1 or !ok2) {
-        if (linux.getuid() != 0) {
-            print("desktop: dbus-broker is not running\n", .{});
-            return;
-        }
-        own_broker = startDbusBroker();
-        if (own_broker == null) {
-            print("desktop: dbus-broker did not start\n", .{});
-            return;
-        }
+    if (!dbusReady()) {
+        if (!is_root) return print("desktop: dbus-broker is not running\n", .{});
+        own_broker = startDbusBroker() orelse return print("desktop: dbus-broker did not start\n", .{});
     }
     defer if (own_broker) |bp| {
         _ = linux.kill(bp, .TERM);
@@ -566,31 +496,18 @@ fn desktop(args: Args) void {
         _ = linux.waitpid(bp, &st, 0);
     };
 
-    const uid = linux.getuid();
-    var name_buf: [64]u8 = undefined;
-    var home_buf: [128]u8 = undefined;
-    const u = lookupUser(uid, &name_buf, &home_buf);
-
-    var rt_buf: [64]u8 = undefined;
-    const rt_dir = if (uid == 0) "/tmp/xdg-runtime" else std.fmt.bufPrintSentinel(&rt_buf, "/run/user/{d}", .{uid}, 0) catch "/tmp/xdg-runtime";
+    const rt_dir: [:0]const u8 = if (is_root) "/tmp/xdg-runtime" else "/run/user/1000";
     _ = linux.mkdir(rt_dir, 0o700);
-
-    var env_user: [96]u8 = undefined;
-    var env_home: [160]u8 = undefined;
-    var env_rt: [96]u8 = undefined;
-    const e_user = std.fmt.bufPrintSentinel(&env_user, "USER={s}", .{u.name}, 0) catch "USER=user";
-    const e_home = std.fmt.bufPrintSentinel(&env_home, "HOME={s}", .{u.home}, 0) catch "HOME=/home/user";
-    const e_rt = std.fmt.bufPrintSentinel(&env_rt, "XDG_RUNTIME_DIR={s}", .{rt_dir}, 0) catch "XDG_RUNTIME_DIR=/run/user/1000";
 
     const wallpaper: [:0]const u8 = if (args.len > 0) args[0] else "/usr/share/wallpaper.png";
     const argv = [_:null]?[*:0]const u8{ "/bin/desktop-zig", "compositor", wallpaper.ptr };
     const envp = [_:null]?[*:0]const u8{
-        e_user.ptr,
-        e_home.ptr,
+        if (is_root) "USER=root" else "USER=user",
+        if (is_root) "HOME=/root" else "HOME=/home/user",
         "PATH=/bin:/sbin:/usr/bin",
         "SHELL=/bin/sh",
         "TERM=vt100",
-        e_rt.ptr,
+        if (is_root) "XDG_RUNTIME_DIR=/tmp/xdg-runtime" else "XDG_RUNTIME_DIR=/run/user/1000",
         "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/desktop-session.sock",
         "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket",
         "XDG_SESSION_ID=1",

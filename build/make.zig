@@ -33,10 +33,7 @@ pub const TargetVar = struct {
 
 pub const Rule = struct {
     targets: []const u8,
-    /// Pattern of a static pattern rule, or empty.
-    target_pattern: []const u8,
     prereqs: []const u8,
-    recipe: std.ArrayList([]const u8) = .empty,
 };
 
 const Vars = std.array_hash_map.String(Var);
@@ -45,7 +42,6 @@ const Vars = std.array_hash_map.String(Var);
 pub const Shared = struct {
     gpa: Allocator,
     io: Io,
-    environ: *const std.process.Environ.Map,
     /// Every file or directory consulted, so the configuration can be cached.
     files: std.array_hash_map.String(?[]const []const u8) = .empty,
     dirs: std.array_hash_map.String(?[]const []const u8) = .empty,
@@ -113,7 +109,6 @@ pub const Make = struct {
     makefile_list: List = .empty,
     /// Arguments of the `$(call)` being expanded.
     call_args: []const []const u8 = &.{},
-    trace_warnings: bool = true,
 
     pub fn init(arena: Allocator, shared: *Shared, objtree: []const u8) Make {
         return .{ .arena = arena, .shared = shared, .objtree = objtree };
@@ -155,8 +150,6 @@ pub const Make = struct {
         if (m.vars.get(name)) |v| return v;
         if (mem.eql(u8, name, "MAKEFILE_LIST"))
             return .{ .value = m.makefile_list.items, .recursive = false };
-        if (m.shared.environ.get(name)) |v|
-            return .{ .value = v, .recursive = true, .origin = .environment };
         return null;
     }
 
@@ -204,10 +197,7 @@ pub const Make = struct {
 
     fn setExported(m: *Make, name: []const u8, exported: bool) void {
         const gop = m.vars.getOrPut(m.arena, m.dupe(name)) catch @panic("OOM");
-        if (!gop.found_existing) {
-            const env = m.shared.environ.get(name);
-            gop.value_ptr.* = .{ .value = env orelse "", .recursive = false };
-        }
+        if (!gop.found_existing) gop.value_ptr.* = .{ .value = "", .recursive = false };
         gop.value_ptr.exported = exported;
     }
 
@@ -274,25 +264,14 @@ pub const Make = struct {
     fn parse(m: *Make, lines: []const []const u8) void {
         var conds: std.ArrayList(Cond) = .empty;
         var in_rule = false;
-        var rule_index: ?usize = null;
         var i: usize = 0;
         while (i < lines.len) {
             const first = lines[i];
             const active = conds.items.len == 0 or conds.items[conds.items.len - 1].active;
 
             if (first.len > 0 and first[0] == '\t' and in_rule) {
-                // Recipe: keep continuation lines verbatim.
-                var text: List = .empty;
-                text.appendSlice(m.arena, first[1..]) catch @panic("OOM");
-                while (endsInBackslash(lines[i]) and i + 1 < lines.len) {
-                    i += 1;
-                    const next = lines[i];
-                    text.append(m.arena, '\n') catch @panic("OOM");
-                    text.appendSlice(m.arena, if (next.len > 0 and next[0] == '\t') next[1..] else next) catch @panic("OOM");
-                }
+                while (endsInBackslash(lines[i]) and i + 1 < lines.len) i += 1;
                 i += 1;
-                if (active) if (rule_index) |r|
-                    m.rules.items[r].recipe.append(m.arena, text.items) catch @panic("OOM");
                 continue;
             }
 
@@ -355,15 +334,14 @@ pub const Make = struct {
             }
             if (!active) {
                 // Track rule context so inactive recipes are not misparsed.
-                if (line[0] != '\t') in_rule = findAssignment(t) == null and findRuleColon(t) != null;
-                if (in_rule) rule_index = null;
+                if (line[0] != '\t') in_rule = findAssignment(t) == null and topLevelIndex(t, ':') != null;
                 continue;
             }
-            m.statement(t, word, rest, &in_rule, &rule_index);
+            m.statement(t, word, rest, &in_rule);
         }
     }
 
-    fn statement(m: *Make, t: []const u8, word: []const u8, rest: []const u8, in_rule: *bool, rule_index: *?usize) void {
+    fn statement(m: *Make, t: []const u8, word: []const u8, rest: []const u8, in_rule: *bool) void {
         if (mem.eql(u8, word, "include") or mem.eql(u8, word, "-include") or mem.eql(u8, word, "sinclude")) {
             in_rule.* = false;
             for (split(m.arena, m.expand(rest))) |path| m.include(path) catch {
@@ -396,7 +374,7 @@ pub const Make = struct {
             return;
         }
 
-        if (findRuleColon(t)) |colon| {
+        if (topLevelIndex(t, ':')) |colon| {
             const targets = m.expand(t[0..colon]);
             var after = t[colon + 1 ..];
             if (mem.startsWith(u8, after, ":")) after = after[1..];
@@ -420,16 +398,10 @@ pub const Make = struct {
                 }) catch @panic("OOM");
                 return;
             }
-            var pattern: []const u8 = "";
             var prereqs = m.expand(spec);
-            if (findRuleColon(prereqs)) |c2| {
-                pattern = mem.trim(u8, prereqs[0..c2], " \t");
-                prereqs = prereqs[c2 + 1 ..];
-            }
-            rule_index.* = m.rules.items.len;
+            if (topLevelIndex(prereqs, ':')) |c2| prereqs = prereqs[c2 + 1 ..];
             m.rules.append(m.arena, .{
                 .targets = targets,
-                .target_pattern = pattern,
                 .prereqs = prereqs,
             }) catch @panic("OOM");
             in_rule.* = true;
@@ -557,7 +529,7 @@ pub const Make = struct {
             return;
         };
         // $(var:a=b)
-        if (substitutionColon(body)) |colon| {
+        if (topLevelIndex(body, ':')) |colon| {
             const spec = body[colon + 1 ..];
             if (topLevelIndex(spec, '=')) |eq| {
                 var value_buf: List = .empty;
@@ -614,7 +586,6 @@ pub const Make = struct {
         @"error",
         warning,
         info,
-        let,
     };
 
     fn argList(m: *Make, text: []const u8, max: usize) []const []const u8 {
@@ -632,7 +603,7 @@ pub const Make = struct {
     fn function(m: *Make, out: *List, f: Function, text: []const u8) void {
         const a = m.arena;
         const max: usize = switch (f) {
-            .subst, .patsubst, .foreach, .@"if", .let, .wordlist => 3,
+            .subst, .patsubst, .foreach, .@"if", .wordlist => 3,
             .findstring, .filter, .@"filter-out", .word, .addsuffix, .addprefix, .join, .file => 2,
             .call, .@"or", .@"and" => std.math.maxInt(usize),
             .intcmp => 5,
@@ -780,7 +751,6 @@ pub const Make = struct {
                 }
                 if (saved) |s| m.vars.put(a, name, s) catch @panic("OOM") else _ = m.vars.orderedRemove(name);
             },
-            .let => std.debug.panic("make function $(let) is not supported", .{}),
             .file => {
                 const op = mem.trim(u8, arg(m, raw, 0), " \t");
                 if (op.len == 0 or op[0] != '<') std.debug.panic("$(file {s}) would write a file", .{op});
@@ -826,10 +796,7 @@ pub const Make = struct {
                 std.log.err("{s}: {s}", .{ m.makefile_list.items, arg(m, raw, 0) });
                 std.process.exit(1);
             },
-            .warning, .info => {
-                const msg = arg(m, raw, 0);
-                if (m.trace_warnings) std.log.warn("{s}", .{msg});
-            },
+            .warning, .info => std.log.warn("{s}", .{arg(m, raw, 0)}),
         }
     }
 
@@ -873,8 +840,7 @@ pub const Make = struct {
             .argv = &.{ "sh", "-c", command },
             .cwd = .{ .path = m.objtree },
         }) catch |err| std.debug.panic("$(shell {s}): {t}", .{ command, err });
-        if (result.stderr.len > 0 and m.trace_warnings)
-            std.log.warn("$(shell {s}): {s}", .{ command, result.stderr });
+        if (result.stderr.len > 0) std.log.warn("$(shell {s}): {s}", .{ command, result.stderr });
         const trimmed = mem.trimEnd(u8, result.stdout, "\n");
         const text = m.shared.gpa.dupe(u8, trimmed) catch @panic("OOM");
         mem.replaceScalar(u8, text, '\n', ' ');
@@ -1031,10 +997,6 @@ fn topLevelIndex(text: []const u8, needle: u8) ?usize {
     return null;
 }
 
-fn substitutionColon(body: []const u8) ?usize {
-    return topLevelIndex(body, ':');
-}
-
 const Assignment = struct { name: []const u8, op: Op, value: []const u8 };
 
 /// Recognises `name OP value`. Returns null when a rule colon comes first.
@@ -1079,8 +1041,4 @@ fn findAssignment(text: []const u8) ?Assignment {
         return .{ .name = name, .op = op, .value = mem.trimStart(u8, text[after..], " \t") };
     }
     return null;
-}
-
-fn findRuleColon(text: []const u8) ?usize {
-    return topLevelIndex(text, ':');
 }

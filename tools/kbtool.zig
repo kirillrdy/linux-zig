@@ -24,7 +24,6 @@ const Command = enum {
     kallsyms,
     @"check-same",
     modpost,
-    @"cpio-list",
     fetch,
     @"oid-registry",
 };
@@ -63,7 +62,6 @@ pub fn main(init: std.process.Init) !void {
         .kallsyms => try kallsyms(rest),
         .modpost => try modpost(rest),
         .@"oid-registry" => try oidRegistry(rest),
-        .@"cpio-list" => try cpioList(rest),
         .fetch => try fetch(rest),
         .@"check-same" => {
             if (!mem.eql(u8, try read(rest[0]), try read(rest[1]))) fatal("{s}", .{rest[2]});
@@ -90,43 +88,6 @@ fn alignUp(x: u64, a: u64) u64 {
     return if (a <= 1) x else (x + a - 1) / a * a;
 }
 
-/// An initrd description for gen_init_cpio: out init ([mode:]path=file | path->target)...
-fn cpioList(args: []const []const u8) !void {
-    var out: std.ArrayList(u8) = .empty;
-    try out.print(arena,
-        \\dir /dev 0755 0 0
-        \\nod /dev/console 0600 0 0 c 5 1
-        \\file /init {s} 0755 0 0
-        \\
-    , .{args[1]});
-    var dirs: std.array_hash_map.String(void) = .empty;
-    for (args[2..]) |arg| {
-        const is_link = mem.indexOf(u8, arg, "->") != null and
-            (mem.indexOfScalar(u8, arg, '=') == null or mem.indexOf(u8, arg, "->").? < mem.indexOfScalar(u8, arg, '=').?);
-        const lhs, const rhs = if (is_link) blk: {
-            const idx = mem.indexOf(u8, arg, "->").?;
-            break :blk .{ arg[0..idx], arg[idx + 2 ..] };
-        } else mem.cutScalar(u8, arg, '=') orelse fatal("no '=' or '->' in {s}", .{arg});
-        var mode: []const u8 = "0755";
-        var path = lhs;
-        if (!is_link and path.len > 0 and path[0] != '/') {
-            const m, const p = mem.cutScalar(u8, lhs, ':') orelse fatal("invalid path {s}", .{lhs});
-            mode = m;
-            path = p;
-        }
-        for (path[1..], 1..) |c, i| {
-            if (c != '/' or (try dirs.getOrPut(arena, path[0..i])).found_existing) continue;
-            try out.print(arena, "dir {s} 0755 0 0\n", .{path[0..i]});
-        }
-        if (is_link) {
-            try out.print(arena, "slink {s} {s} 0777 0 0\n", .{ path, rhs });
-        } else {
-            try out.print(arena, "file {s} {s} {s} 0 0\n", .{ path, rhs, mode });
-        }
-    }
-    try write(args[0], out.items);
-}
-
 /// Downloads a single file, which the package manager cannot: out url sha256
 fn fetch(args: []const []const u8) !void {
     var client: std.http.Client = .{ .allocator = arena, .io = io };
@@ -148,8 +109,6 @@ const SHT = struct {
     const rela = 4;
     const nobits = 8;
     const rel = 9;
-    const group = 17;
-    const symtab_shndx = 18;
 };
 const SHF_ALLOC = 2;
 const SHF_EXCLUDE = 0x80000000;
@@ -173,7 +132,7 @@ const Elf = struct {
         name: []const u8 = "",
     };
     const Segment = struct { type: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64 };
-    const Symbol = struct { name: []const u8, name_off: u32, info: u8, shndx: u16, value: u64, size: u64 };
+    const Symbol = struct { name: []const u8, info: u8, shndx: u16, value: u64, size: u64 };
 
     fn open(path: []const u8) !Elf {
         const data = try read(path);
@@ -279,14 +238,12 @@ const Elf = struct {
             const name_off = e.int(u32, b);
             s.* = if (e.is64) .{
                 .name = "",
-                .name_off = name_off,
                 .info = e.data[@intCast(b + 4)],
                 .shndx = e.int(u16, b + 6),
                 .value = e.int(u64, b + 8),
                 .size = e.int(u64, b + 16),
             } else .{
                 .name = "",
-                .name_off = name_off,
                 .info = e.data[@intCast(b + 12)],
                 .shndx = e.int(u16, b + 14),
                 .value = e.int(u32, b + 4),
@@ -322,21 +279,17 @@ fn symbolLetter(s: Elf.Symbol, secs: []const Elf.Section) ?u8 {
 }
 
 fn nm(args: []const []const u8) !void {
-    const out_path = args[0];
-    const with_size = mem.eql(u8, args[1], "-S");
     var out: std.ArrayList(u8) = .empty;
-    for (args[if (with_size) 2 else 1..]) |path| {
-        const e = try Elf.open(path);
-        const secs = try e.sections();
-        for (try e.symbols(secs)) |s| {
-            const letter = symbolLetter(s, secs) orelse continue;
-            if (letter == 'U' or letter == 'w' or letter == 'v') continue;
-            if (e.is64) try out.print(arena, "{x:0>16} ", .{s.value}) else try out.print(arena, "{x:0>8} ", .{s.value});
-            if (with_size and s.size != 0) try out.print(arena, "{x:0>16} ", .{s.size});
-            try out.print(arena, "{c} {s}\n", .{ letter, s.name });
-        }
+    const e = try Elf.open(args[1]);
+    const secs = try e.sections();
+    for (try e.symbols(secs)) |s| {
+        const letter = symbolLetter(s, secs) orelse continue;
+        if (letter == 'U' or letter == 'w' or letter == 'v') continue;
+        if (e.is64) try out.print(arena, "{x:0>16} ", .{s.value}) else try out.print(arena, "{x:0>8} ", .{s.value});
+        if (s.size != 0) try out.print(arena, "{x:0>16} ", .{s.size});
+        try out.print(arena, "{c} {s}\n", .{ letter, s.name });
     }
-    try write(out_path, out.items);
+    try write(args[0], out.items);
 }
 
 /// objcopy -O binary

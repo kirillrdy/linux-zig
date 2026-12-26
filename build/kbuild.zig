@@ -138,18 +138,9 @@ pub const Kbuild = struct {
 
     /// Evaluates scripts/Makefile.build for one directory.
     pub fn enter(k: *Kbuild, parent: *Make, dir: []const u8, arena: Allocator) Make {
-        var m = parent.submake(arena);
-        for ([_][2][]const u8{
+        return k.evalMakefile(parent, arena, "scripts/Makefile.build", &.{
             .{ "obj", dir }, .{ "need-builtin", "1" }, .{ "need-modorder", "1" },
-        }) |v| m.set(v[0], v[1], .command_line);
-        for ([_][2][]const u8{
-            .{ "MAKE_VERSION", "4.4.1" },
-            .{ ".FEATURES", "output-sync notintermediate" },
-            .{ "CURDIR", k.opt.objtree },
-        }) |v| m.set(v[0], v[1], .file);
-        const path = std.fs.path.join(arena, &.{ k.opt.srctree, "scripts/Makefile.build" }) catch @panic("OOM");
-        m.include(path) catch @panic("scripts/Makefile.build is missing");
-        return m;
+        });
     }
 
     pub fn walk(k: *Kbuild) void {
@@ -345,15 +336,21 @@ pub const Kbuild = struct {
         return m.words("generic-y");
     }
 
-    pub fn submakefile(k: *Kbuild, path: []const u8, variables: []const [2][]const u8) Make {
-        var m = k.top.submake(k.opt.arena);
+    fn evalMakefile(k: *Kbuild, parent: *Make, arena: Allocator, path: []const u8, variables: []const [2][]const u8) Make {
+        var m = parent.submake(arena);
         for (variables) |v| m.set(v[0], v[1], .command_line);
-        m.set("MAKE_VERSION", "4.4.1", .file);
-        m.set(".FEATURES", "output-sync notintermediate", .file);
-        m.set("CURDIR", k.opt.objtree, .file);
-        m.include(std.fs.path.join(k.opt.arena, &.{ k.opt.srctree, path }) catch @panic("OOM")) catch
+        for ([_][2][]const u8{
+            .{ "MAKE_VERSION", "4.4.1" },
+            .{ ".FEATURES", "output-sync notintermediate" },
+            .{ "CURDIR", k.opt.objtree },
+        }) |v| m.set(v[0], v[1], .file);
+        m.include(std.fs.path.join(arena, &.{ k.opt.srctree, path }) catch @panic("OOM")) catch
             std.debug.panic("{s} is missing", .{path});
         return m;
+    }
+
+    pub fn submakefile(k: *Kbuild, path: []const u8, variables: []const [2][]const u8) Make {
+        return k.evalMakefile(&k.top, k.opt.arena, path, variables);
     }
 
     /// Visits a directory that is not part of built-in.a.

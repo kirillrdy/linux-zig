@@ -19,14 +19,6 @@ const LazyPath = Build.LazyPath;
 const Run = Build.Step.Run;
 
 pub fn build(b: *Build) void {
-    const source = b.option([]const u8, "source", "Build this kernel tree instead of the pinned release");
-    const config_path = b.option([]const u8, "config", "Kernel configuration (default: .config)") orelse ".config";
-    const timestamp = b.option([]const u8, "timestamp", "Build date to embed; fixed by default so builds are reproducible") orelse
-        "Sun Dec 20 00:00:00 UTC 2026";
-    const user_opt = b.option([]const u8, "user", "Guest username (default: user) and LINUX_COMPILE_BY");
-    const compile_user = user_opt orelse "zig";
-    const guest_user = user_opt orelse "user";
-    const host = b.option([]const u8, "host", "Name for LINUX_COMPILE_HOST") orelse "zig";
     const qemu = b.option([]const u8, "qemu", "Use this QEMU for `zig build run` instead of building one");
     const display = b.option([]const u8, "display", "QEMU display for `zig build run` (default: vnc=127.0.0.1:0, or 'none')");
     const append = b.option([]const u8, "append", "Extra kernel command line for `zig build run` and `usb`") orelse "";
@@ -34,13 +26,8 @@ pub fn build(b: *Build) void {
     const io = b.graph.io;
     const arena = b.allocator;
     const dep = b.dependency("linux", .{});
-    const srctree = if (source) |s|
-        std.Io.Dir.cwd().realPathFileAlloc(io, s, arena) catch |err| std.debug.panic("{s}: {t}", .{ s, err })
-    else blk: {
-        const root = dep.builder.root;
-        const rel = b.fmt("{f}", .{root});
-        break :blk std.Io.Dir.cwd().realPathFileAlloc(io, rel, arena) catch |err| std.debug.panic("{s}: {t}", .{ rel, err });
-    };
+    const rel = b.fmt("{f}", .{dep.builder.root});
+    const srctree = std.Io.Dir.cwd().realPathFileAlloc(io, rel, arena) catch |err| std.debug.panic("{s}: {t}", .{ rel, err });
 
     // $(shell) needs a directory to run in and put temporary files.
     const scratch = b.fmt("{f}", .{b.root.join(arena, ".zig-cache/kbuild") catch @panic("OOM")});
@@ -53,38 +40,27 @@ pub fn build(b: *Build) void {
         .srctree = srctree,
         .objtree = objtree,
         .host = b.resolveTargetQuery(.{ .abi = .musl }),
-        .kbtool = undefined,
-        .config = .{},
-        .shared = .{ .gpa = arena, .io = io, .environ = b.graph.arena.create(std.process.Environ.Map) catch @panic("OOM") },
-        .timestamp = timestamp,
-        .kbuild = undefined,
-        .gen = undefined,
-    };
-    const empty_env: *std.process.Environ.Map = @constCast(k.shared.environ);
-    empty_env.* = .init(arena);
-    k.kbtool = b.addExecutable(.{
-        .name = "kbtool",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/kbtool.zig"),
-            .target = b.graph.host,
-            .optimize = .fast,
+        .kbtool = b.addExecutable(.{
+            .name = "kbtool",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/kbtool.zig"),
+                .target = b.graph.host,
+                .optimize = .fast,
+            }),
         }),
-    });
+        .shared = .{ .gpa = arena, .io = io },
+    };
 
     k.release = k.kernelVersion();
-    const config_file = b.root.join(arena, config_path) catch @panic("OOM");
-    k.addConfigSteps(if (std.fs.path.isAbsolute(config_path)) config_path else b.pathJoin(&.{
-        std.fs.path.dirname(std.fs.path.dirname(objtree).?).?, config_path,
-    }));
+    k.addConfigSteps(b.pathJoin(&.{ std.fs.path.dirname(std.fs.path.dirname(objtree).?).?, ".config" }));
 
-    const config_name = if (std.fs.path.isAbsolute(config_path)) config_path else b.fmt("{f}", .{config_file});
+    const config_name = b.fmt("{f}", .{b.root.join(arena, ".config") catch @panic("OOM")});
     const config_text = std.Io.Dir.cwd().readFileAlloc(io, config_name, arena, .unlimited) catch {
         b.graph.poisonCache(); // A missing file cannot be tracked.
-        const fail = b.addFail(b.fmt("no kernel configuration at {s}; run `zig build defconfig` first", .{config_path}));
-        b.getInstallStep().dependOn(&fail.step);
+        b.getInstallStep().dependOn(&b.addFail("no kernel configuration at .config; run `zig build defconfig` first").step);
         return;
     };
-    b.dependOnFileContents(if (std.fs.path.isAbsolute(config_path)) .{ .cwd_relative = config_path } else b.path(config_path));
+    b.dependOnFileContents(b.path(".config"));
     k.config = .parse(arena, config_text);
     if (k.unsupported()) |message| {
         b.getInstallStep().dependOn(&b.addFail(message).step);
@@ -105,25 +81,19 @@ pub fn build(b: *Build) void {
     k.kbuild.walk();
     k.kbuild.visitExtra("drivers/firmware/efi/libstub");
 
-    const image = k.buildKernel(compile_user, host);
+    const bzimage = k.buildKernel();
 
     if (k.kbuild.tree.missing.items.len > 0) {
         const list = mem.join(arena, "\n  ", k.kbuild.tree.missing.items) catch @panic("OOM");
         b.getInstallStep().dependOn(&b.addFail(b.fmt("no rule to generate the source of:\n  {s}", .{list})).step);
         return;
     }
-    // A local tree may change; the pinned release cannot.
-    if (source != null) {
-        for (k.shared.files.keys()) |path| if (mem.startsWith(u8, path, srctree)) b.dependOnFileContents(.{ .cwd_relative = path });
-        for (k.shared.dirs.keys(), k.shared.dirs.values()) |path, entries|
-            if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
-    }
 
-    const bundle = desktop.build(b, k.desktopTarget(), k.kbtool);
-    k.addDesktopStep(bundle);
+    const desktop_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .none, .cpu_model = .baseline });
     const musl_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline });
+    const bundle = desktop.build(b, desktop_target, k.kbtool);
+    k.addDesktopStep(bundle);
     const git_bundle = git.build(b, musl_target);
-    const zig_dep = b.dependency("zig_linux", .{});
     const cpio_tool = b.addExecutable(.{
         .name = "cpio",
         .root_module = b.createModule(.{
@@ -132,21 +102,24 @@ pub fn build(b: *Build) void {
             .optimize = .fast,
         }),
     });
-    const zig_pack = b.addRunArtifact(cpio_tool);
-    zig_pack.setName("pack zig initrd");
-    zig_pack.addArg("zig");
-    const zig_cpio = zig_pack.addOutputFileArg2("zig.cpio.gz", .{});
-    zig_pack.addFileArg(zig_dep.path("zig-x86_64-linux-0.17.1/LICENSE"));
+
+    const zig_dep = b.dependency("zig_linux", .{});
+    const zig_cpio = packCpio(b, cpio_tool, "pack zig initrd", "zig.cpio.gz", &.{
+        .{ "/usr/bin/zig", zig_dep.path("zig-x86_64-linux-0.17.1/zig") },
+    }, &.{.{ "/bin/zig", "/usr/bin/zig" }}, &.{
+        .{ "/usr/lib/zig", zig_dep.path("zig-x86_64-linux-0.17.1/lib") },
+    }, &.{});
 
     const adwaita_icons_dep = b.dependency("adwaita_icons", .{});
-    const icons_pack = b.addRunArtifact(cpio_tool);
-    icons_pack.setName("pack adwaita icons");
-    icons_pack.addArg("adwaita");
-    const icons_cpio = icons_pack.addOutputFileArg2("adwaita-icons.cpio.gz", .{});
-    icons_pack.addFileArg(adwaita_icons_dep.path("adwaita-icon-theme-49.0/index.theme"));
+    const icons_cpio = packCpio(b, cpio_tool, "pack adwaita icons", "adwaita-icons.cpio.gz", &.{
+        .{ "0644:/usr/share/icons/Adwaita/index.theme", adwaita_icons_dep.path("adwaita-icon-theme-49.0/index.theme") },
+    }, &.{}, &.{
+        .{ "/usr/share/icons/Adwaita", adwaita_icons_dep.path("adwaita-icon-theme-49.0/Adwaita") },
+    }, &.{});
 
-    k.addRunStep(image, bundle, git_bundle, cpio_tool, &.{ zig_cpio, icons_cpio }, guest_user, qemu, display, append);
-    k.addUsbStep(image, bundle, git_bundle, cpio_tool, &.{ zig_cpio, icons_cpio }, guest_user, append);
+    const base_cpio = k.buildBaseInitrd(cpio_tool, bundle, git_bundle);
+    k.addRunStep(bzimage, cpio_tool, &.{ base_cpio, zig_cpio, icons_cpio }, qemu, display, append);
+    k.addUsbStep(bzimage, cpio_tool, musl_target, &.{ base_cpio, zig_cpio, icons_cpio }, append);
 }
 
 /// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
@@ -226,13 +199,12 @@ const Kernel = struct {
     objtree: []const u8,
     host: Build.ResolvedTarget,
     kbtool: *Build.Step.Compile,
-    config: Config,
+    config: Config = .{},
     shared: mk.Shared,
-    timestamp: []const u8,
-    kbuild: kb.Kbuild,
+    kbuild: kb.Kbuild = undefined,
     release: []const u8 = "",
     /// Headers and sources that do not depend on compiled kernel objects.
-    gen: *Tree,
+    gen: *Tree = undefined,
     /// The part of `gen` that host tools may include.
     base: *Tree = undefined,
     objtool: ?*Build.Step.Compile = null,
@@ -485,8 +457,7 @@ const Kernel = struct {
     // --------------------------------------------------------------- compiling
 
     /// Adds kernel compiler flags, pointing object tree paths at `trees`.
-    fn addFlags(k: *Kernel, run: *Run, flags: []const []const u8, trees: []const *Tree) void {
-        _ = k;
+    fn addFlags(run: *Run, flags: []const []const u8, trees: []const *Tree) void {
         var i: usize = 0;
         while (i < flags.len) : (i += 1) {
             const f = flags[i];
@@ -525,7 +496,7 @@ const Kernel = struct {
 
     fn clang(k: *Kernel, name: []const u8, flags: []const []const u8, mode: []const []const u8, source: Source, out: []const u8, trees: []const *Tree) LazyPath {
         const run = k.system(name, &.{ k.b.graph.zig_exe, "clang" });
-        k.addFlags(run, flags, trees);
+        addFlags(run, flags, trees);
         // .incbin paths in assembly are relative to the object tree.
         if (source == .tree and mem.endsWith(u8, source.tree, ".S")) for (trees) |t|
             run.addDirectoryArg2(t.wf.getDirectory(), .{ .prefix = "-I" });
@@ -645,7 +616,7 @@ const Kernel = struct {
     }
 
     /// `make prepare`: every header other code includes.
-    fn prepare(k: *Kernel, user: []const u8, build_host: []const u8) void {
+    fn prepare(k: *Kernel) void {
         const b = k.b;
         const a = b.allocator;
         const c = k.config;
@@ -658,12 +629,12 @@ const Kernel = struct {
         const lld_version = std.fmt.parseInt(u32, c.string(a, "LLD_VERSION"), 10) catch 0;
         t.text("include/generated/compile.h", b.fmt(
             \\#define UTS_MACHINE "x86_64"
-            \\#define LINUX_COMPILE_BY "{s}"
-            \\#define LINUX_COMPILE_HOST "{s}"
+            \\#define LINUX_COMPILE_BY "zig"
+            \\#define LINUX_COMPILE_HOST "zig"
             \\#define LINUX_COMPILER "{s}, LLD {d}.{d}.{d}"
             \\
         , .{
-            user,                build_host,              c.string(a, "CC_VERSION_TEXT"),
+            c.string(a, "CC_VERSION_TEXT"),
             lld_version / 10000, lld_version / 100 % 100, lld_version % 100,
         }));
         var version: [3]u32 = @splat(0);
@@ -821,7 +792,7 @@ const Kernel = struct {
         t.text("certs/blacklist_hash_list", "NULL\n");
 
         if (c.enabled("BLK_DEV_INITRD")) {
-            const run = b.addRunArtifact(k.genInitCpio());
+            const run = b.addRunArtifact(k.hostTool("gen_init_cpio", &.{"scripts/gen_init_cpio.c"}, &.{}, &.{}));
             run.addArgs(&.{ "-t", "0", "-o" });
             t.put("usr/initramfs_inc_data", run.addOutputFileArg2("initramfs_inc_data", .{}));
             run.addFileArg(k.src("usr/default_cpio_list"));
@@ -830,10 +801,6 @@ const Kernel = struct {
         const uts = b.fmt("#define UTS_VERSION \"{s}\"\n", .{k.utsVersion()});
         t.text("init/utsversion-tmp.h", uts);
         t.text("include/generated/utsversion.h", uts);
-    }
-
-    fn genInitCpio(k: *Kernel) *Build.Step.Compile {
-        return k.hostTool("gen_init_cpio", &.{"scripts/gen_init_cpio.c"}, &.{}, &.{});
     }
 
     fn utsVersion(k: *Kernel) []const u8 {
@@ -846,19 +813,17 @@ const Kernel = struct {
             " PREEMPT"
         else
             "";
-        const all = k.b.fmt("#1{s}{s} {s}", .{ if (c.enabled("SMP")) " SMP" else "", preempt, k.timestamp });
+        const all = k.b.fmt("#1{s}{s} Sun Dec 20 00:00:00 UTC 2026", .{ if (c.enabled("SMP")) " SMP" else "", preempt });
         return all[0..@min(all.len, 64)];
     }
 
     // ----------------------------------------------------------------- linking
 
-    const Image = struct { bzimage: LazyPath };
-
-    fn buildKernel(k: *Kernel, user: []const u8, build_host: []const u8) Image {
+    fn buildKernel(k: *Kernel) LazyPath {
         const b = k.b;
         const c = k.config;
         if (c.enabled("OBJTOOL")) k.objtool = k.buildObjtool();
-        k.prepare(user, build_host);
+        k.prepare();
 
         const relocs = k.hostTool("relocs", &.{
             "arch/x86/tools/relocs_32.c", "arch/x86/tools/relocs_64.c", "arch/x86/tools/relocs_common.c",
@@ -890,20 +855,12 @@ const Kernel = struct {
             .{ bzimage, "boot/bzImage" },
             .{ vmlinux_out, "boot/vmlinux" },
             .{ vmlinux.map, "boot/System.map" },
-            .{ b.addWriteFiles().add("config", k.configText()), "boot/config" },
+            .{ b.path(".config"), "boot/config" },
             .{ modinfo, b.fmt("{s}/modules.builtin.modinfo", .{modules}) },
             .{ builtin, b.fmt("{s}/modules.builtin", .{modules}) },
         }) |f| install.dependOn(&b.addInstallFile(f[0], f[1]).step);
         k.linkModules(post, modules);
-        return .{ .bzimage = bzimage };
-    }
-
-    fn configText(k: *Kernel) []const u8 {
-        const a = k.b.allocator;
-        var out: std.ArrayList(u8) = .empty;
-        for (k.config.values.keys(), k.config.values.values()) |name, v|
-            out.print(a, "CONFIG_{s}={s}\n", .{ name, v }) catch @panic("OOM");
-        return out.items;
+        return bzimage;
     }
 
     fn buildVdso(k: *Kernel, images: *Tree, bits: []const u8, dir: []const u8) void {
@@ -998,7 +955,7 @@ const Kernel = struct {
         for ([_][]const u8{ "NOSTDINC_FLAGS", "LINUXINCLUDE", "KBUILD_CPPFLAGS", "KBUILD_AFLAGS", "KBUILD_AFLAGS_KERNEL" }) |name|
             flags.appendSlice(b.allocator, mk.shellSplit(b.allocator, k.kbuild.top.get(name))) catch @panic("OOM");
         const cc = k.system(b.fmt("AS kallsyms pass {d}", .{pass}), &.{ b.graph.zig_exe, "clang" });
-        k.addFlags(cc, flags.items, &.{k.gen});
+        addFlags(cc, flags.items, &.{k.gen});
         cc.addDirectoryArg2(data.dirname(), .{ .prefix = "-I" });
         cc.addFileInput(data);
         cc.addArgs(&.{ "-c", "-o" });
@@ -1063,7 +1020,6 @@ const Kernel = struct {
             });
             const names = k.tool("nm");
             const list = names.addOutputFileArg2("vmlinux.nm", .{});
-            names.addArg("-S");
             names.addFileArg(linked);
             const sort = k.tool("inplace");
             sort.setName("SORTTAB vmlinux");
@@ -1262,25 +1218,17 @@ const Kernel = struct {
 
     // ----------------------------------------------------------------- running
 
-    /// A path in the initrd and the contents.
     const File = desktop.File;
     const Symlink = desktop.Symlink;
-
-    fn desktopTarget(k: *Kernel) Build.ResolvedTarget {
-        return k.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .none, .cpu_model = .baseline });
-    }
 
     fn addDesktopStep(k: *Kernel, bundle: desktop.Bundle) void {
         const b = k.b;
         const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal and browser into zig-out/bin");
-        step.dependOn(&b.addInstallArtifact(bundle.exe, .{}).step);
-        step.dependOn(&b.addInstallArtifact(bundle.dbus, .{}).step);
-        step.dependOn(&b.addInstallArtifact(bundle.terminal, .{}).step);
-        step.dependOn(&b.addInstallArtifact(bundle.browser, .{}).step);
+        for ([_]*Build.Step.Compile{ bundle.exe, bundle.dbus, bundle.terminal, bundle.browser }) |art|
+            step.dependOn(&b.addInstallArtifact(art, .{}).step);
     }
 
-    /// The shell of tools/init.zig and extra files for it.
-    fn buildInitrd(k: *Kernel, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, extra_cpios: []const LazyPath, guest_user: []const u8, files: []const File, symlinks: []const Symlink) LazyPath {
+    fn buildBaseInitrd(k: *Kernel, cpio_tool: *Build.Step.Compile, bundle: desktop.Bundle, git_bundle: git.Bundle) LazyPath {
         const b = k.b;
         const init_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .baseline });
         const init_exe = b.addExecutable(.{
@@ -1300,19 +1248,19 @@ const Kernel = struct {
             }),
         });
         const etc = b.addWriteFiles();
-        const passwd = etc.add("passwd", b.fmt(
+        const passwd = etc.add("passwd",
             \\root:x:0:0:root:/root:/bin/sh
-            \\{s}:x:1000:1000:{s}:/home/{s}:/bin/sh
+            \\user:x:1000:1000:user:/home/user:/bin/sh
             \\
-        , .{ guest_user, guest_user, guest_user }));
-        const group = etc.add("group", b.fmt(
+        );
+        const group = etc.add("group",
             \\root:x:0:
-            \\wheel:x:10:{s}
-            \\video:x:26:{s}
-            \\input:x:97:{s}
-            \\{s}:x:1000:
+            \\wheel:x:10:user
+            \\video:x:26:user
+            \\input:x:97:user
+            \\user:x:1000:
             \\
-        , .{ guest_user, guest_user, guest_user, guest_user }));
+        );
         const hosts = etc.add("hosts",
             \\127.0.0.1 localhost
             \\::1 localhost
@@ -1326,16 +1274,9 @@ const Kernel = struct {
             \\
         );
 
-        const cpio = b.addRunArtifact(k.genInitCpio());
-        cpio.addArgs(&.{ "-t", "0", "-o" });
-        const initrd = cpio.addOutputFileArg2("initrd.cpio", .{});
-        const list = b.addRunArtifact(k.kbtool);
-        list.addArg("cpio-list");
-        const list_file = list.addOutputFileArg2("list", .{});
-        list.addFileArg2(init_exe.getEmittedBin(), .{ .make_absolute = true });
-        cpio.addFileArg(list_file);
-        cpio.addFileInput(init_exe.getEmittedBin());
-        for ([_]File{
+        var files: std.ArrayList(File) = .empty;
+        files.appendSlice(b.allocator, &.{
+            .{ "/init", init_exe.getEmittedBin() },
             .{ "4755:/bin/sudo", sudo_exe.getEmittedBin() },
             .{ "0644:/etc/passwd", passwd },
             .{ "0644:/etc/group", group },
@@ -1343,34 +1284,21 @@ const Kernel = struct {
             .{ "0644:/etc/gitconfig", gitconfig },
             .{ "/usr/bin/git", git_bundle.git.getEmittedBin() },
             .{ "/usr/libexec/git-core/git-remote-https", git_bundle.remote_https.getEmittedBin() },
-        }) |f| {
-            list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
-            cpio.addFileInput(f[1]);
-        }
-        for (files) |f| {
-            list.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}), .make_absolute = true });
-            cpio.addFileInput(f[1]);
-        }
-        for ([_]Symlink{
+        }) catch @panic("OOM");
+        files.appendSlice(b.allocator, bundle.files) catch @panic("OOM");
+
+        var symlinks: std.ArrayList(Symlink) = .empty;
+        symlinks.appendSlice(b.allocator, &.{
             .{ "/bin/git", "/usr/bin/git" },
             .{ "/usr/libexec/git-core/git", "/usr/bin/git" },
             .{ "/usr/libexec/git-core/git-remote-http", "/usr/libexec/git-core/git-remote-https" },
-        }) |s| {
-            list.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
-        }
-        for (symlinks) |s| {
-            list.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
-        }
-        const merge = b.addRunArtifact(cpio_tool);
-        merge.setName("merge initrd");
-        merge.addArg("concat");
-        const final_initrd = merge.addOutputFileArg2("initrd.cpio.gz", .{});
-        merge.addFileArg(initrd);
-        for (extra_cpios) |part| merge.addFileArg(part);
-        return final_initrd;
+        }) catch @panic("OOM");
+        symlinks.appendSlice(b.allocator, bundle.symlinks) catch @panic("OOM");
+
+        return packCpio(b, cpio_tool, "pack base initrd", "base.cpio.gz", files.items, symlinks.items, &.{}, &.{"nod:0600:5:1:/dev/console"});
     }
 
-    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, extra_cpios: []const LazyPath, guest_user: []const u8, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, initrd_parts: []const LazyPath, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
@@ -1404,9 +1332,9 @@ const Kernel = struct {
             "-netdev",  "user,id=net0",          "-device", "virtio-net-pci,netdev=net0",
             "-kernel",
         });
-        qemu.addFileArg(image.bzimage);
+        qemu.addFileArg(bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(k.buildInitrd(git_bundle, cpio_tool, extra_cpios, guest_user, bundle.files, bundle.symlinks));
+        qemu.addFileArg(concatCpio(b, cpio_tool, initrd_parts));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1414,7 +1342,7 @@ const Kernel = struct {
     }
 
     /// An image that UEFI firmware boots from a USB stick into the same shell.
-    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, git_bundle: git.Bundle, cpio_tool: *Build.Step.Compile, extra_cpios: []const LazyPath, guest_user: []const u8, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, musl_target: Build.ResolvedTarget, initrd_parts: []const LazyPath, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
         // Without these it would not start, or start with a black screen.
@@ -1430,16 +1358,17 @@ const Kernel = struct {
                 .optimize = .small,
             }),
         });
-        const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline });
-        var files: std.ArrayList(File) = .empty;
-        files.append(b.allocator, .{ "/bin/wpa_supplicant", wpa.build(b, target).getEmittedBin() }) catch @panic("OOM");
-        for (wifi_firmware) |f| {
+        var wifi_files: [1 + wifi_firmware.len]File = undefined;
+        wifi_files[0] = .{ "/bin/wpa_supplicant", wpa.build(b, musl_target).getEmittedBin() };
+        for (wifi_firmware, 1..) |f, i| {
             const fetch = k.tool("fetch");
             fetch.setName(b.fmt("fetch {s}", .{f[0]}));
-            files.append(b.allocator, .{ b.fmt("/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) }) catch @panic("OOM");
+            wifi_files[i] = .{ b.fmt("0644:/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) };
             fetch.addArgs(&.{ b.fmt("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/intel/iwlwifi/{s}", .{f[0]}), f[1] });
         }
-        files.appendSlice(b.allocator, bundle.files) catch @panic("OOM");
+        const wifi_cpio = packCpio(b, cpio_tool, "pack wifi initrd", "wifi.cpio.gz", &wifi_files, &.{}, &.{}, &.{});
+        const usb_parts = mem.concat(b.allocator, LazyPath, &.{ initrd_parts, &.{wifi_cpio} }) catch @panic("OOM");
+
         const usbimage = b.addExecutable(.{
             .name = "usbimage",
             .root_module = b.createModule(.{
@@ -1458,10 +1387,40 @@ const Kernel = struct {
         const out = run.addOutputFileArg2("usb.img", .{});
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
-            .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", k.buildInitrd(git_bundle, cpio_tool, extra_cpios, guest_user, files.items, bundle.symlinks) },
+            .{ "LINUX.EFI=", bzimage },
+            .{ "INITRD.IMG=", concatCpio(b, cpio_tool, usb_parts) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);
     }
 };
+
+fn packCpio(
+    b: *Build,
+    cpio_tool: *Build.Step.Compile,
+    name: []const u8,
+    out_name: []const u8,
+    files: []const desktop.File,
+    symlinks: []const desktop.Symlink,
+    trees: []const desktop.File,
+    extra_args: []const []const u8,
+) LazyPath {
+    const run = b.addRunArtifact(cpio_tool);
+    run.setName(name);
+    run.addArg("pack");
+    const out = run.addOutputFileArg2(out_name, .{});
+    run.addArgs(extra_args);
+    for (files) |f| run.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}) });
+    for (symlinks) |s| run.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
+    for (trees) |t| run.addDirectoryArg2(t[1], .{ .prefix = b.fmt("tree:{s}=", .{t[0]}) });
+    return out;
+}
+
+fn concatCpio(b: *Build, cpio_tool: *Build.Step.Compile, parts: []const LazyPath) LazyPath {
+    const run = b.addRunArtifact(cpio_tool);
+    run.setName("merge initrd");
+    run.addArg("concat");
+    const out = run.addOutputFileArg2("initrd.cpio.gz", .{});
+    for (parts) |p| run.addFileArg(p);
+    return out;
+}

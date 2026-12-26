@@ -18,7 +18,7 @@ const lease_pid = "/tmp/dhcp.pid";
 // ------------------------------------------------------------------- commands
 
 pub fn wifi(args: Args) void {
-    const name = wirelessInterface() orelse return print("no Wi-Fi device; `dmesg` may say why\n", .{});
+    const name = findInterface(true) orelse return print("no Wi-Fi device; `dmesg` may say why\n", .{});
     const control = Control.open(name) orelse return;
     if (args.len == 0) return scan(control);
 
@@ -28,35 +28,21 @@ pub fn wifi(args: Args) void {
         return print("a Wi-Fi password has 8 to 63 characters\n", .{});
     if (!join(control, args[0], password)) return;
 
-    stopLeaseKeeper();
-    var client = Dhcp.init(name) orelse return;
     print("connected; asking for an address...\n", .{});
-    const lease = for (0..5) |_| {
-        if (client.discover()) |l| break l;
-    } else return print("no answer from a DHCP server\n", .{});
-    client.apply(lease);
-    net(&.{});
-    keepLease(&client, lease);
+    acquireLease(name, false);
 }
 
 pub fn dhcp(args: Args) void {
-    const name = if (args.len > 0) args[0] else wiredInterface() orelse return print("no Ethernet device; try `net`\n", .{});
+    const name = if (args.len > 0) args[0] else findInterface(false) orelse return print("no Ethernet device; try `net`\n", .{});
     if (!setUp(name)) return;
-    stopLeaseKeeper();
-    var client = Dhcp.init(name) orelse return;
     print("asking for an address on {s}...\n", .{name});
-    const lease = for (0..5) |_| {
-        if (client.discover()) |l| break l;
-    } else return print("no answer from a DHCP server\n", .{});
-    client.apply(lease);
-    net(&.{});
-    keepLease(&client, lease);
+    acquireLease(name, false);
 }
 
 /// Brings up loopback and starts background DHCP on the first wired interface.
 pub fn autoStart() void {
     _ = setUp("lo");
-    const name = wiredInterface() orelse return;
+    const name = findInterface(false) orelse return;
     const pid = linux.fork();
     if (linux.errno(pid) != .SUCCESS or pid != 0) return;
     _ = linux.setsid();
@@ -66,22 +52,42 @@ pub fn autoStart() void {
         for (0..3) |i| _ = linux.dup2(@intCast(devnull), @intCast(i));
         if (devnull > 2) _ = linux.close(@intCast(devnull));
     }
-    if (!setUp(name)) linux.exit_group(0);
-    var client = Dhcp.init(name) orelse linux.exit_group(0);
+    if (setUp(name)) acquireLease(name, true);
+    linux.exit_group(0);
+}
+
+fn acquireLease(name: []const u8, in_background: bool) void {
+    if (!in_background) stopLeaseKeeper();
+    var client = Dhcp.init(name) orelse return;
     const lease = for (0..5) |_| {
         if (client.discover()) |l| break l;
-    } else linux.exit_group(0);
+    } else {
+        if (!in_background) print("no answer from a DHCP server\n", .{});
+        return;
+    };
     client.apply(lease);
-    if (lease.seconds == std.math.maxInt(u32)) linux.exit_group(0);
-    var text: [16]u8 = undefined;
-    writeFile(lease_pid, std.fmt.bufPrint(&text, "{d}", .{linux.getpid()}) catch "");
+    if (!in_background) net(&.{});
+    if (lease.seconds == std.math.maxInt(u32)) return;
+    if (!in_background) {
+        const pid = linux.fork();
+        if (!ok("fork", pid)) return;
+        if (pid != 0) {
+            var text: [16]u8 = undefined;
+            return writeFile(lease_pid, std.fmt.bufPrint(&text, "{d}", .{pid}) catch return);
+        }
+        _ = linux.setsid();
+    } else {
+        var text: [16]u8 = undefined;
+        writeFile(lease_pid, std.fmt.bufPrint(&text, "{d}", .{linux.getpid()}) catch "");
+    }
     var current = lease;
     while (true) {
-        sleep(@as(u64, @max(current.seconds / 2, 10)) * 1000);
-        if (client.renew(current)) |fresh| {
-            client.apply(fresh);
-            current = fresh;
-        }
+        sleep(@as(u64, @max(current.seconds, 20)) * 500);
+        current = client.renew(current) orelse while (true) {
+            if (client.discover()) |l| break l;
+            sleep(10_000);
+        };
+        client.apply(current);
     }
 }
 
@@ -284,15 +290,20 @@ fn join(control: Control, ssid: []const u8, password: []const u8) bool {
     return false;
 }
 
-fn wirelessInterface() ?[]const u8 {
+fn findInterface(wireless: bool) ?[]const u8 {
     const static = struct {
-        var name: [linux.IFNAMESIZE]u8 = undefined;
+        var name: Name = undefined;
     };
-    var it: shell.Entries = .{ .fd = shell.openRead("/sys/class/net") orelse return null };
+    const fd = linux.open("/sys/class/net", .{ .ACCMODE = .RDONLY }, 0);
+    if (linux.errno(fd) != .SUCCESS) return null;
+    defer _ = linux.close(@intCast(fd));
+    var it: shell.Entries = .{ .fd = @intCast(fd) };
     while (it.next("/sys/class/net")) |e| {
+        if (e.name[0] == '.' or mem.eql(u8, e.name, "lo") or e.name.len >= static.name.len) continue;
         var path: [128]u8 = undefined;
         const p = std.fmt.bufPrintSentinel(&path, "/sys/class/net/{s}/phy80211", .{e.name}, 0) catch continue;
-        if (linux.errno(linux.access(p, 0)) != .SUCCESS) continue;
+        const is_wireless = linux.errno(linux.access(p, 0)) == .SUCCESS;
+        if (is_wireless != wireless) continue;
         @memcpy(static.name[0..e.name.len], e.name);
         return static.name[0..e.name.len];
     }
@@ -306,26 +317,6 @@ fn setUp(name: []const u8) bool {
     if (!ok(name, linux.ioctl(fd, linux.SIOCGIFFLAGS, @intFromPtr(&req)))) return false;
     req.ifru.flags.UP = true;
     return ok(name, linux.ioctl(fd, linux.SIOCSIFFLAGS, @intFromPtr(&req)));
-}
-
-fn wiredInterface() ?[]const u8 {
-    const static = struct {
-        var name: Name = undefined;
-    };
-    const fd = linux.open("/sys/class/net", .{ .ACCMODE = .RDONLY }, 0);
-    if (linux.errno(fd) != .SUCCESS) return null;
-    defer _ = linux.close(@intCast(fd));
-    var it: shell.Entries = .{ .fd = @intCast(fd) };
-    while (it.next("/sys/class/net")) |e| {
-        if (e.name[0] == '.' or mem.eql(u8, e.name, "lo") or e.name.len >= static.name.len) continue;
-        var path_buf: [128]u8 = undefined;
-        const wireless = std.fmt.bufPrintSentinel(&path_buf, "/sys/class/net/{s}/wireless", .{e.name}, 0) catch continue;
-        var st: linux.Statx = undefined;
-        if (linux.errno(linux.statx(linux.AT.FDCWD, wireless, 0, .{ .TYPE = true }, &st)) == .SUCCESS) continue;
-        @memcpy(static.name[0..e.name.len], e.name);
-        return static.name[0..e.name.len];
-    }
-    return null;
 }
 
 fn readPassword(buf: []u8) []const u8 {
@@ -490,27 +481,6 @@ const Route = extern struct {
     window: usize = 0,
     irtt: u16 = 0,
 };
-
-/// Leaves a process behind that renews the lease halfway through.
-fn keepLease(client: *Dhcp, first: Lease) void {
-    if (first.seconds == std.math.maxInt(u32)) return; // Forever
-    const pid = linux.fork();
-    if (!ok("fork", pid)) return;
-    if (pid != 0) {
-        var text: [16]u8 = undefined;
-        return writeFile(lease_pid, std.fmt.bufPrint(&text, "{d}", .{pid}) catch return);
-    }
-    _ = linux.setsid();
-    var lease = first;
-    while (true) {
-        sleep(@as(u64, @max(lease.seconds, 20)) * 500);
-        lease = client.renew(lease) orelse while (true) {
-            if (client.discover()) |l| break l;
-            sleep(10_000);
-        };
-        client.apply(lease);
-    }
-}
 
 fn stopLeaseKeeper() void {
     var buf: [16]u8 = undefined;

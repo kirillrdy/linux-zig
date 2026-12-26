@@ -48,7 +48,7 @@ pub fn build(b: *Build) void {
         .optimize = .safe,
         .link_libc = true,
         .sanitize_c = .off,
-        .strip = b.option(bool, "strip", "Leave out debug information (default: true)") orelse true,
+        .strip = true,
     };
 
     const qemu = b.dependency("qemu", .{});

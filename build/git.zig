@@ -31,20 +31,78 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
     zlib.installHeader(zlib_dep.path("zlib.h"), "zlib.h");
     zlib.installHeader(zlib_dep.path("zconf.h"), "zconf.h");
 
-    const gitgen = b.addExecutable(.{
-        .name = "gitgen",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/gitgen.zig"),
-            .target = b.graph.host,
-            .optimize = .fast,
-        }),
-    });
-    const gen = b.addRunArtifact(gitgen);
-    gen.setName("generate git headers");
-    gen.addFileArg(git_dep.path("git-2.98.0/command-list.txt"));
-    gen.addArg("2.98.0");
-    const gen_dir = gen.addOutputDirectoryArg("git-gen");
     const git_root = git_dep.path("git-2.98.0");
+    const gen_files = b.addWriteFiles();
+    _ = gen_files.add("version-def.h",
+        \\#ifndef VERSION_DEF_H
+        \\#define VERSION_DEF_H
+        \\#define GIT_VERSION "2.98.0"
+        \\#define GIT_BUILT_FROM_COMMIT ""
+        \\#define GIT_USER_AGENT "git/2.98.0"
+        \\#endif
+        \\
+    );
+    _ = gen_files.add("config-list.h", "static const char *config_name_list[] = { NULL };\n");
+    _ = gen_files.add("hook-list.h",
+        \\static const char *hook_name_list[] = {
+        \\    "applypatch-msg", "commit-msg", "fsmonitor-watchman", "p4-changelist",
+        \\    "p4-post-changelist", "p4-pre-submit", "p4-prepare-changelist", "post-applypatch",
+        \\    "post-checkout", "post-commit", "post-index-change", "post-merge", "post-receive",
+        \\    "post-rewrite", "post-update", "pre-applypatch", "pre-auto-gc", "pre-commit",
+        \\    "pre-merge-commit", "pre-push", "pre-rebase", "pre-receive", "prepare-commit-msg",
+        \\    "proc-receive", "push-to-checkout", "reference-transaction", "sendemail-validate",
+        \\    "update", NULL,
+        \\};
+        \\
+    );
+    _ = gen_files.add("command-list.h",
+        \\struct cmdname_help { const char *name; const char *help; uint32_t category; };
+        \\#define CAT_ancillaryinterrogators (1UL << 0)
+        \\#define CAT_ancillarymanipulators (1UL << 1)
+        \\#define CAT_developerinterfaces (1UL << 2)
+        \\#define CAT_foreignscminterface (1UL << 3)
+        \\#define CAT_guide (1UL << 4)
+        \\#define CAT_history (1UL << 5)
+        \\#define CAT_info (1UL << 6)
+        \\#define CAT_init (1UL << 7)
+        \\#define CAT_mainporcelain (1UL << 8)
+        \\#define CAT_plumbinginterrogators (1UL << 9)
+        \\#define CAT_plumbingmanipulators (1UL << 10)
+        \\#define CAT_purehelpers (1UL << 11)
+        \\#define CAT_remote (1UL << 12)
+        \\#define CAT_synchingrepositories (1UL << 13)
+        \\#define CAT_userinterfaces (1UL << 14)
+        \\#define CAT_worktree (1UL << 15)
+        \\static const char *category_names[] = {
+        \\    "ancillaryinterrogators", "ancillarymanipulators", "developerinterfaces",
+        \\    "foreignscminterface", "guide", "history", "info", "init", "mainporcelain",
+        \\    "plumbinginterrogators", "plumbingmanipulators", "purehelpers", "remote",
+        \\    "synchingrepositories", "userinterfaces", "worktree", NULL,
+        \\};
+        \\static struct cmdname_help command_list[] = {
+        \\    { "git-clone", N_("Clone a repository"), CAT_mainporcelain | CAT_init },
+        \\    { "git-init", N_("Create an empty Git repository"), CAT_mainporcelain | CAT_init },
+        \\    { "git-add", N_("Add file contents to the index"), CAT_mainporcelain | CAT_worktree },
+        \\    { "git-mv", N_("Move or rename a file"), CAT_mainporcelain | CAT_worktree },
+        \\    { "git-rm", N_("Remove files from the working tree"), CAT_mainporcelain | CAT_worktree },
+        \\    { "git-diff", N_("Show changes between commits"), CAT_mainporcelain | CAT_info },
+        \\    { "git-log", N_("Show commit logs"), CAT_mainporcelain | CAT_info },
+        \\    { "git-show", N_("Show various types of objects"), CAT_mainporcelain | CAT_info },
+        \\    { "git-status", N_("Show the working tree status"), CAT_mainporcelain | CAT_info },
+        \\    { "git-branch", N_("List, create, or delete branches"), CAT_mainporcelain | CAT_history },
+        \\    { "git-checkout", N_("Switch branches or restore working tree files"), CAT_mainporcelain | CAT_history },
+        \\    { "git-commit", N_("Record changes to the repository"), CAT_mainporcelain | CAT_history },
+        \\    { "git-merge", N_("Join development histories together"), CAT_mainporcelain | CAT_history },
+        \\    { "git-rebase", N_("Reapply commits on top of another base tip"), CAT_mainporcelain | CAT_history },
+        \\    { "git-reset", N_("Reset current HEAD to the specified state"), CAT_mainporcelain | CAT_history },
+        \\    { "git-tag", N_("Create, list, delete or verify a tag"), CAT_mainporcelain | CAT_history },
+        \\    { "git-fetch", N_("Download objects and refs from another repository"), CAT_mainporcelain | CAT_remote },
+        \\    { "git-pull", N_("Fetch from and integrate with another repository"), CAT_mainporcelain | CAT_remote },
+        \\    { "git-push", N_("Update remote refs along with associated objects"), CAT_mainporcelain | CAT_remote },
+        \\};
+        \\
+    );
+    const gen_dir = gen_files.getDirectory();
 
     const cflags = [_][]const u8{
         "-std=gnu11",
@@ -102,10 +160,6 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
         .link_libc = true,
         .sanitize_c = .off,
     });
-    lib_mod.addIncludePath(gen_dir);
-    lib_mod.addIncludePath(git_root);
-    lib_mod.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
-    lib_mod.addIncludePath(zlib.getEmittedIncludeTree());
     lib_mod.addCSourceFiles(.{ .root = git_root, .files = &compat_sources, .flags = &cflags });
     lib_mod.addCSourceFiles(.{ .root = git_root, .files = &libgit_sources, .flags = &cflags });
     const libgit = b.addLibrary(.{ .name = "git", .linkage = .static, .root_module = lib_mod });
@@ -117,10 +171,12 @@ pub fn build(b: *Build, target: Build.ResolvedTarget) Bundle {
         .sanitize_c = .off,
         .strip = true,
     });
-    exe_mod.addIncludePath(gen_dir);
-    exe_mod.addIncludePath(git_root);
-    exe_mod.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
-    exe_mod.addIncludePath(zlib.getEmittedIncludeTree());
+    for ([_]*Build.Module{ lib_mod, exe_mod }) |m| {
+        m.addIncludePath(gen_dir);
+        m.addIncludePath(git_root);
+        m.addIncludePath(git_dep.path("git-2.98.0/compat/regex"));
+        m.addIncludePath(zlib.getEmittedIncludeTree());
+    }
     exe_mod.addCSourceFiles(.{ .root = git_root, .files = &.{ "common-main.c", "git.c" }, .flags = &cflags });
     exe_mod.addCSourceFiles(.{ .root = git_root, .files = &builtin_sources, .flags = &cflags });
     exe_mod.linkLibrary(libgit);

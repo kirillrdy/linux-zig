@@ -31,22 +31,6 @@ fn syncDmabuf(fd: i32, flags: u64) void {
 
 // ------------------------------------------------------------------ objects
 
-const InstanceObj = struct {
-    dummy: u32 = 1,
-};
-
-const PhysicalDeviceObj = struct {
-    dummy: u32 = 2,
-};
-
-const DeviceObj = struct {
-    queue: QueueObj = .{},
-};
-
-const QueueObj = struct {
-    dummy: u32 = 3,
-};
-
 const MemoryObj = struct {
     ptr: ?[*]u8 = null,
     size: usize = 0,
@@ -61,8 +45,7 @@ const BufferObj = struct {
 
     fn data(self: *const BufferObj) ?[*]u8 {
         const mem = self.memory orelse return null;
-        const p = mem.ptr orelse return null;
-        return p + self.offset;
+        return (mem.ptr orelse return null) + self.offset;
     }
 };
 
@@ -77,32 +60,17 @@ const ImageObj = struct {
 
     fn data(self: *const ImageObj) ?[*]u8 {
         const mem = self.memory orelse return null;
-        const p = mem.ptr orelse return null;
-        return p + self.memory_offset + self.plane_offset;
+        return (mem.ptr orelse return null) + self.memory_offset + self.plane_offset;
     }
 
     fn dmabufFd(self: *const ImageObj) i32 {
-        const mem = self.memory orelse return -1;
-        return mem.dmabuf_fd;
+        return if (self.memory) |m| m.dmabuf_fd else -1;
     }
 };
 
-const ImageViewObj = struct {
-    image: *ImageObj,
-    format: vk.VkFormat,
-};
-
-const DescriptorSetObj = struct {
-    view: ?*ImageViewObj = null,
-};
-
-const PipelineObj = struct {
-    blend: bool = true,
-};
-
-const FenceObj = struct {
-    signaled: bool = false,
-};
+const ImageViewObj = struct { image: *ImageObj };
+const DescriptorSetObj = struct { view: ?*ImageViewObj = null };
+const PipelineObj = struct { blend: bool = true };
 
 const Constants = extern struct {
     rect: [4]f32,
@@ -116,66 +84,32 @@ const Constants = extern struct {
     opaque_alpha: f32,
 };
 
+const CopyOp = struct {
+    buf: *BufferObj,
+    img: *ImageObj,
+    buf_offset: usize,
+    buf_row_len: u32,
+    img_x: i32,
+    img_y: i32,
+    width: u32,
+    height: u32,
+    to_image: bool,
+};
+
 const Cmd = union(enum) {
-    copy_buf_to_img: struct {
-        src: *BufferObj,
-        dst: *ImageObj,
-        buf_offset: usize,
-        buf_row_len: u32,
-        img_x: i32,
-        img_y: i32,
-        width: u32,
-        height: u32,
-    },
-    copy_img_to_buf: struct {
-        src: *ImageObj,
-        dst: *BufferObj,
-        buf_offset: usize,
-        buf_row_len: u32,
-        img_x: i32,
-        img_y: i32,
-        width: u32,
-        height: u32,
-    },
-    begin_rendering: struct {
-        target: *ImageObj,
-    },
+    copy: CopyOp,
+    begin_rendering: struct { target: *ImageObj },
     end_rendering: void,
-    clear: struct {
-        r: f32,
-        g: f32,
-        b: f32,
-        a: f32,
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-    },
-    bind_pipeline: struct {
-        blend: bool,
-    },
-    set_scissor: struct {
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-    },
-    bind_desc: struct {
-        set: *DescriptorSetObj,
-    },
+    clear: struct { r: f32, g: f32, b: f32, a: f32, x: i32, y: i32, w: u32, h: u32 },
+    bind_pipeline: struct { blend: bool },
+    set_scissor: struct { x: i32, y: i32, w: u32, h: u32 },
+    bind_desc: struct { set: *DescriptorSetObj },
     push_constants: Constants,
     draw: void,
 };
 
-const CommandBufferObj = struct {
-    cmds: std.ArrayList(Cmd) = .empty,
-};
-
-const CommandPoolObj = struct {
-    buffers: std.ArrayList(*CommandBufferObj) = .empty,
-};
-
-var g_physical_device: PhysicalDeviceObj = .{};
+const CommandBufferObj = struct { cmds: std.ArrayList(Cmd) = .empty };
+const CommandPoolObj = struct { buffers: std.ArrayList(*CommandBufferObj) = .empty };
 
 const device_extensions = [_][*:0]const u8{
     "VK_EXT_external_memory_dma_buf",
@@ -410,38 +344,22 @@ fn executeCommandBuffer(cb: *CommandBufferObj) void {
 
     for (cb.cmds.items) |cmd| {
         switch (cmd) {
-            .copy_buf_to_img => |op| {
-                const src = op.src.data() orelse continue;
-                const dst = op.dst.data() orelse continue;
-                const src_stride: usize = (if (op.buf_row_len != 0) op.buf_row_len else op.width) * 4;
+            .copy => |op| {
+                const buf_ptr = op.buf.data() orelse continue;
+                const img_ptr = op.img.data() orelse continue;
+                const buf_stride: usize = (if (op.buf_row_len != 0) op.buf_row_len else op.width) * 4;
                 const row_bytes: usize = @as(usize, op.width) * 4;
-                const fd = op.dst.dmabufFd();
-                syncDmabuf(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
-                defer syncDmabuf(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+                const sync_flag = if (op.to_image) DMA_BUF_SYNC_WRITE else DMA_BUF_SYNC_READ;
+                const fd = op.img.dmabufFd();
+                syncDmabuf(fd, DMA_BUF_SYNC_START | sync_flag);
+                defer syncDmabuf(fd, DMA_BUF_SYNC_END | sync_flag);
                 for (0..op.height) |row| {
-                    const dy: usize = @intCast(@as(i64, op.img_y) + @as(i64, @intCast(row)));
-                    const dx: usize = @intCast(op.img_x);
-                    if (dy >= op.dst.height) break;
-                    const s = src + op.buf_offset + row * src_stride;
-                    const d = dst + dy * op.dst.row_pitch + dx * 4;
-                    @memcpy(d[0..row_bytes], s[0..row_bytes]);
-                }
-            },
-            .copy_img_to_buf => |op| {
-                const src = op.src.data() orelse continue;
-                const dst = op.dst.data() orelse continue;
-                const dst_stride: usize = (if (op.buf_row_len != 0) op.buf_row_len else op.width) * 4;
-                const row_bytes: usize = @as(usize, op.width) * 4;
-                const fd = op.src.dmabufFd();
-                syncDmabuf(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-                defer syncDmabuf(fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
-                for (0..op.height) |row| {
-                    const sy: usize = @intCast(@as(i64, op.img_y) + @as(i64, @intCast(row)));
-                    const sx: usize = @intCast(op.img_x);
-                    if (sy >= op.src.height) break;
-                    const s = src + sy * op.src.row_pitch + sx * 4;
-                    const d = dst + op.buf_offset + row * dst_stride;
-                    @memcpy(d[0..row_bytes], s[0..row_bytes]);
+                    const y: usize = @intCast(@as(i64, op.img_y) + @as(i64, @intCast(row)));
+                    const x: usize = @intCast(op.img_x);
+                    if (y >= op.img.height) break;
+                    const bp = buf_ptr + op.buf_offset + row * buf_stride;
+                    const ip = img_ptr + y * op.img.row_pitch + x * 4;
+                    if (op.to_image) @memcpy(ip[0..row_bytes], bp[0..row_bytes]) else @memcpy(bp[0..row_bytes], ip[0..row_bytes]);
                 }
             },
             .begin_rendering => |op| {
@@ -495,15 +413,11 @@ fn executeCommandBuffer(cb: *CommandBufferObj) void {
 // ------------------------------------------------------------------ Vulkan C ABI
 
 export fn vkCreateInstance(_: ?*const vk.VkInstanceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pInstance: ?*vk.VkInstance) callconv(.c) vk.VkResult {
-    const inst = allocator.create(InstanceObj) catch return vk.VK_ERROR_OUT_OF_HOST_MEMORY;
-    inst.* = .{};
-    if (pInstance) |out| out.* = toHandle(vk.VkInstance, inst);
+    if (pInstance) |out| out.* = @ptrFromInt(0x1007);
     return vk.VK_SUCCESS;
 }
 
-export fn vkDestroyInstance(instance: vk.VkInstance, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {
-    if (fromHandle(InstanceObj, instance)) |inst| allocator.destroy(inst);
-}
+export fn vkDestroyInstance(_: vk.VkInstance, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {}
 
 export fn vkEnumeratePhysicalDevices(_: vk.VkInstance, pPhysicalDeviceCount: ?*u32, pPhysicalDevices: ?[*]vk.VkPhysicalDevice) callconv(.c) vk.VkResult {
     const count = pPhysicalDeviceCount orelse return vk.VK_ERROR_INITIALIZATION_FAILED;
@@ -512,7 +426,7 @@ export fn vkEnumeratePhysicalDevices(_: vk.VkInstance, pPhysicalDeviceCount: ?*u
         return vk.VK_SUCCESS;
     }
     if (count.* == 0) return vk.VK_INCOMPLETE;
-    pPhysicalDevices.?[0] = toHandle(vk.VkPhysicalDevice, &g_physical_device);
+    pPhysicalDevices.?[0] = @ptrFromInt(0x1008);
     count.* = 1;
     return vk.VK_SUCCESS;
 }
@@ -659,23 +573,18 @@ export fn vkGetPhysicalDeviceExternalSemaphoreProperties(_: vk.VkPhysicalDevice,
 }
 
 export fn vkCreateDevice(_: vk.VkPhysicalDevice, _: ?*const vk.VkDeviceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pDevice: ?*vk.VkDevice) callconv(.c) vk.VkResult {
-    const dev = allocator.create(DeviceObj) catch return vk.VK_ERROR_OUT_OF_HOST_MEMORY;
-    dev.* = .{};
-    if (pDevice) |out| out.* = toHandle(vk.VkDevice, dev);
+    if (pDevice) |out| out.* = @ptrFromInt(0x1009);
     return vk.VK_SUCCESS;
 }
 
-export fn vkDestroyDevice(device: vk.VkDevice, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {
-    if (fromHandle(DeviceObj, device)) |dev| allocator.destroy(dev);
-}
+export fn vkDestroyDevice(_: vk.VkDevice, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {}
 
 export fn vkDeviceWaitIdle(_: vk.VkDevice) callconv(.c) vk.VkResult {
     return vk.VK_SUCCESS;
 }
 
-export fn vkGetDeviceQueue(device: vk.VkDevice, _: u32, _: u32, pQueue: ?*vk.VkQueue) callconv(.c) void {
-    const dev = fromHandle(DeviceObj, device) orelse return;
-    if (pQueue) |out| out.* = toHandle(vk.VkQueue, &dev.queue);
+export fn vkGetDeviceQueue(_: vk.VkDevice, _: u32, _: u32, pQueue: ?*vk.VkQueue) callconv(.c) void {
+    if (pQueue) |out| out.* = @ptrFromInt(0x100a);
 }
 
 fn getMemoryFdPropertiesKHR(_: vk.VkDevice, _: vk.VkExternalMemoryHandleTypeFlagBits, _: c_int, pMemoryFdProperties: ?*vk.VkMemoryFdPropertiesKHR) callconv(.c) vk.VkResult {
@@ -859,7 +768,7 @@ export fn vkCreateImageView(_: vk.VkDevice, pCreateInfo: ?*const vk.VkImageViewC
     const info = pCreateInfo orelse return vk.VK_ERROR_INITIALIZATION_FAILED;
     const img = fromHandle(ImageObj, info.image) orelse return vk.VK_ERROR_INITIALIZATION_FAILED;
     const view = allocator.create(ImageViewObj) catch return vk.VK_ERROR_OUT_OF_HOST_MEMORY;
-    view.* = .{ .image = img, .format = info.format };
+    view.* = .{ .image = img };
     if (pView) |out| out.* = toHandle(vk.VkImageView, view);
     return vk.VK_SUCCESS;
 }
@@ -956,23 +865,14 @@ export fn vkDestroyPipeline(_: vk.VkDevice, pipeline: vk.VkPipeline, _: ?*const 
 
 // ------------------------------------------------------------------ sync & commands
 
-export fn vkCreateFence(_: vk.VkDevice, pCreateInfo: ?*const vk.VkFenceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pFence: ?*vk.VkFence) callconv(.c) vk.VkResult {
-    const f = allocator.create(FenceObj) catch return vk.VK_ERROR_OUT_OF_HOST_MEMORY;
-    const signaled = if (pCreateInfo) |info| (info.flags & vk.VK_FENCE_CREATE_SIGNALED_BIT) != 0 else false;
-    f.* = .{ .signaled = signaled };
-    if (pFence) |out| out.* = toHandle(vk.VkFence, f);
+export fn vkCreateFence(_: vk.VkDevice, _: ?*const vk.VkFenceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pFence: ?*vk.VkFence) callconv(.c) vk.VkResult {
+    if (pFence) |out| out.* = @ptrFromInt(0x100b);
     return vk.VK_SUCCESS;
 }
 
-export fn vkDestroyFence(_: vk.VkDevice, fence: vk.VkFence, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {
-    if (fromHandle(FenceObj, fence)) |f| allocator.destroy(f);
-}
+export fn vkDestroyFence(_: vk.VkDevice, _: vk.VkFence, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {}
 
-export fn vkResetFences(_: vk.VkDevice, fenceCount: u32, pFences: ?[*]const vk.VkFence) callconv(.c) vk.VkResult {
-    const fences = pFences orelse return vk.VK_SUCCESS;
-    for (0..fenceCount) |i| {
-        if (fromHandle(FenceObj, fences[i])) |f| f.signaled = false;
-    }
+export fn vkResetFences(_: vk.VkDevice, _: u32, _: ?[*]const vk.VkFence) callconv(.c) vk.VkResult {
     return vk.VK_SUCCESS;
 }
 
@@ -1029,44 +929,33 @@ export fn vkEndCommandBuffer(_: vk.VkCommandBuffer) callconv(.c) vk.VkResult {
 
 export fn vkCmdPipelineBarrier2(_: vk.VkCommandBuffer, _: ?*const vk.VkDependencyInfo) callconv(.c) void {}
 
-export fn vkCmdCopyBufferToImage(commandBuffer: vk.VkCommandBuffer, srcBuffer: vk.VkBuffer, dstImage: vk.VkImage, _: vk.VkImageLayout, regionCount: u32, pRegions: ?[*]const vk.VkBufferImageCopy) callconv(.c) void {
-    const cb = fromHandle(CommandBufferObj, commandBuffer) orelse return;
-    const src = fromHandle(BufferObj, srcBuffer) orelse return;
-    const dst = fromHandle(ImageObj, dstImage) orelse return;
+fn recordCopy(cb_handle: vk.VkCommandBuffer, buf_handle: vk.VkBuffer, img_handle: vk.VkImage, regionCount: u32, pRegions: ?[*]const vk.VkBufferImageCopy, to_image: bool) void {
+    const cb = fromHandle(CommandBufferObj, cb_handle) orelse return;
+    const buf = fromHandle(BufferObj, buf_handle) orelse return;
+    const img = fromHandle(ImageObj, img_handle) orelse return;
     const regions = pRegions orelse return;
     for (0..regionCount) |i| {
         const r = regions[i];
-        cb.cmds.append(allocator, .{ .copy_buf_to_img = .{
-            .src = src,
-            .dst = dst,
+        cb.cmds.append(allocator, .{ .copy = .{
+            .buf = buf,
+            .img = img,
             .buf_offset = @intCast(r.bufferOffset),
             .buf_row_len = r.bufferRowLength,
             .img_x = r.imageOffset.x,
             .img_y = r.imageOffset.y,
             .width = r.imageExtent.width,
             .height = r.imageExtent.height,
+            .to_image = to_image,
         } }) catch {};
     }
 }
 
+export fn vkCmdCopyBufferToImage(commandBuffer: vk.VkCommandBuffer, srcBuffer: vk.VkBuffer, dstImage: vk.VkImage, _: vk.VkImageLayout, regionCount: u32, pRegions: ?[*]const vk.VkBufferImageCopy) callconv(.c) void {
+    recordCopy(commandBuffer, srcBuffer, dstImage, regionCount, pRegions, true);
+}
+
 export fn vkCmdCopyImageToBuffer(commandBuffer: vk.VkCommandBuffer, srcImage: vk.VkImage, _: vk.VkImageLayout, dstBuffer: vk.VkBuffer, regionCount: u32, pRegions: ?[*]const vk.VkBufferImageCopy) callconv(.c) void {
-    const cb = fromHandle(CommandBufferObj, commandBuffer) orelse return;
-    const src = fromHandle(ImageObj, srcImage) orelse return;
-    const dst = fromHandle(BufferObj, dstBuffer) orelse return;
-    const regions = pRegions orelse return;
-    for (0..regionCount) |i| {
-        const r = regions[i];
-        cb.cmds.append(allocator, .{ .copy_img_to_buf = .{
-            .src = src,
-            .dst = dst,
-            .buf_offset = @intCast(r.bufferOffset),
-            .buf_row_len = r.bufferRowLength,
-            .img_x = r.imageOffset.x,
-            .img_y = r.imageOffset.y,
-            .width = r.imageExtent.width,
-            .height = r.imageExtent.height,
-        } }) catch {};
-    }
+    recordCopy(commandBuffer, dstBuffer, srcImage, regionCount, pRegions, false);
 }
 
 export fn vkCmdBeginRendering(commandBuffer: vk.VkCommandBuffer, pRenderingInfo: ?*const vk.VkRenderingInfo) callconv(.c) void {
@@ -1141,19 +1030,16 @@ export fn vkCmdDraw(commandBuffer: vk.VkCommandBuffer, _: u32, _: u32, _: u32, _
     cb.cmds.append(allocator, .draw) catch {};
 }
 
-export fn vkQueueSubmit2(_: vk.VkQueue, submitCount: u32, pSubmits: ?[*]const vk.VkSubmitInfo2, fence: vk.VkFence) callconv(.c) vk.VkResult {
+export fn vkQueueSubmit2(_: vk.VkQueue, submitCount: u32, pSubmits: ?[*]const vk.VkSubmitInfo2, _: vk.VkFence) callconv(.c) vk.VkResult {
     if (pSubmits) |submits| {
         for (0..submitCount) |i| {
             const sub = submits[i];
             if (sub.pCommandBufferInfos) |cbs| {
                 for (0..sub.commandBufferInfoCount) |j| {
-                    if (fromHandle(CommandBufferObj, cbs[j].commandBuffer)) |cb| {
-                        executeCommandBuffer(cb);
-                    }
+                    if (fromHandle(CommandBufferObj, cbs[j].commandBuffer)) |cb| executeCommandBuffer(cb);
                 }
             }
         }
     }
-    if (fromHandle(FenceObj, fence)) |f| f.signaled = true;
     return vk.VK_SUCCESS;
 }
