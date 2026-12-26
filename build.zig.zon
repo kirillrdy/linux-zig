@@ -20,6 +20,34 @@
             .url = "https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz",
             .hash = "N-V-__8AANrZWQAe7eFJljRUDELQPijmFXYyqFeK3c04q8Nd",
         },
+        .desktop_zig = .{
+            .url = "https://github.com/kirillrdy/desktop-zig/archive/86dd911078452cf3fc809300cad57f6a79dadc6b.tar.gz",
+            .hash = "N-V-__8AAPW2JwCFLEunZniz1abO5sJu_0HE01jxc3gAM_tm",
+        },
+        .wayland = .{
+            .url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
+            .hash = "N-V-__8AAA46JQABKU7sa-6xGUAN44uFsYSUS_w79UVuu7qo",
+        },
+        .wayland_protocols = .{
+            .url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
+            .hash = "N-V-__8AAOM9EQA8SyN285exZO9Ib8FLAhn4cDW7q55sCWMl",
+        },
+        .wlr_protocols = .{
+            .url = "git+https://gitlab.freedesktop.org/wlroots/wlr-protocols.git#4264185db3b7e961e7f157e1cc4fd0ab75137568",
+            .hash = "N-V-__8AABKyAQBpXwR9RQNLts35yERFRfaiIYhQV8IqjEW5",
+        },
+        .libxkbcommon = .{
+            .url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.8.1.tar.gz",
+            .hash = "N-V-__8AALWUVgCgUm0cC7S-oir8qQRxeye-5szD68eO0jFa",
+        },
+        .vulkan_headers = .{
+            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.309.tar.gz",
+            .hash = "N-V-__8AAPzz4AHlh4uxSRPYF16YYiktAY5ZbN3H69vXPDIC",
+        },
+        .adwaita_fonts = .{
+            .url = "https://download.gnome.org/sources/adwaita-fonts/49/adwaita-fonts-49.0.tar.xz",
+            .hash = "N-V-__8AALqQdQCDjhbd5h6ifX7PAPULxdYJ-L-to2jMu_we",
+        },
     },
     .paths = .{""},
 }

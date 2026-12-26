@@ -6,15 +6,18 @@ with the clang and LLD inside Zig 0.17.1 as the only compiler and linker.
     zig build defconfig   # write .config (one is already included)
     zig build             # kernel and modules in zig-out/
     zig build run         # boot it in QEMU into a small shell
+    zig build desktop     # static desktop-zig and dbus-broker in zig-out/bin/
 
-`run` first builds QEMU (below); `-Dqemu=/path/to/it` uses another one. The shell
-is `tools/init.zig`; type `help` in it. `poweroff` or Ctrl-D ends the VM, and
-Ctrl-A X kills QEMU.
+`run` first builds QEMU (below); `-Dqemu=/path/to/it` uses another one, and
+`-Ddisplay=` picks the QEMU display (default `vnc=127.0.0.1:0`, or `none`).
+The shell is `tools/init.zig`; type `help` in it, or `desktop` to start
+`desktop-zig`. `poweroff` or Ctrl-D ends the VM, and Ctrl-A X kills QEMU.
 
-The first build downloads the sources of the kernel, elfutils, wpa_supplicant and
-libnl, pinned by hash in `build.zig.zon`. Besides Zig it needs `sh`, `awk` and
-`sed`. It does not need make, gcc, binutils, flex, bison, bc, perl, openssl or
-libelf.
+The first build downloads the sources of the kernel, elfutils, wpa_supplicant,
+libnl, `desktop-zig`, Wayland protocols, libxkbcommon, Vulkan headers and
+Adwaita fonts, pinned by hash in `build.zig.zon`. Besides Zig it needs `sh`,
+`awk` and `sed`. It does not need make, gcc, binutils, flex, bison, bc, perl,
+openssl or libelf.
 
 `zig build` installs:
 
@@ -62,6 +65,21 @@ WPA3. WPA3 only and enterprise networks do not work. The image has a driver and
 firmware for the Intel BE201 only. `wifi` runs wpa_supplicant, which logs to
 `/tmp/wifi.log`, and gets an address with DHCP. Nothing is saved to the stick.
 
+### Desktop
+
+    desktop             # start desktop-zig with the bundled wallpaper
+    desktop /path.png   # start desktop-zig with another image
+
+`desktop` starts `tools/dbus.zig` (a minimal D-Bus broker with a built-in
+`org.freedesktop.login1` responder for DRM and evdev devices) and runs
+`desktop-zig compositor` from `build/desktop.zig`. Because the image carries no
+GPU driver or Mesa, `tools/softvk.zig` links a static Vulkan 1.3 software
+rasterizer directly into `desktop-zig` and draws into DRM dumb buffers
+(`efidrm` on UEFI hardware, `virtio-gpu` in QEMU).
+
+In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
+`-Dqemu=/path/to/qemu -Ddisplay=gtk`).
+
 ## How it works
 
 - `build/make.zig` evaluates makefiles; `build/kbuild.zig` uses it to walk the
@@ -71,17 +89,19 @@ firmware for the Intel BE201 only. `wifi` runs wpa_supplicant, which logs to
 - `tools/kbtool.zig` replaces nm, objcopy, strip, gzip and some kernel scripts.
 - `build/wpa.zig` builds wpa_supplicant and libnl for the USB image, and
   `tools/net.zig` is the network part of the shell, `tools/init.zig`.
+- `build/desktop.zig` builds a static `desktop-zig` from the pinned repository
+  with `tools/softvk.zig`, `tools/dbus.zig`, `build/us.xkb` and Adwaita fonts.
 - `tools/kconfig.zig` parses Kconfig files, which the kernel does with flex and
   bison. The rest of Kconfig is the kernel's own code.
 
 ## QEMU
 
 `qemu/` is a package of its own that builds a static `qemu-system-x86_64` 11.2.0
-with glib, pcre2 and zlib. `zig build qemu` builds it from here, and in `qemu/`:
+with glib, pcre2, pixman and zlib. `zig build qemu` builds it from here, and in `qemu/`:
 
     zig build run -- -M q35 -nographic ...
 
-It has KVM, TCG and all default x86 devices, but no graphical display, VNC,
+It has KVM, TCG, VNC and all default x86 devices, but no local graphical window,
 audio or user networking (slirp). QEMU describes its build in Meson and generates
 code with Python. `qemu/generate/` is a Zig version of those generators, and
 `qemu/sources.zon` and `qemu/generate/config.zon` hold what Meson decides for this

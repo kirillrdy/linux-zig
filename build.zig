@@ -9,6 +9,7 @@
 const std = @import("std");
 const kb = @import("build/kbuild.zig");
 const wpa = @import("build/wpa.zig");
+const desktop = @import("build/desktop.zig");
 const Config = @import("build/config.zig").Config;
 const mk = kb.mk;
 const mem = std.mem;
@@ -24,6 +25,7 @@ pub fn build(b: *Build) void {
     const user = b.option([]const u8, "user", "Name for LINUX_COMPILE_BY") orelse "zig";
     const host = b.option([]const u8, "host", "Name for LINUX_COMPILE_HOST") orelse "zig";
     const qemu = b.option([]const u8, "qemu", "Use this QEMU for `zig build run` instead of building one");
+    const display = b.option([]const u8, "display", "QEMU display for `zig build run` (default: vnc=127.0.0.1:0, or 'none')");
     const append = b.option([]const u8, "append", "Extra kernel command line for `zig build run` and `usb`") orelse "";
 
     const io = b.graph.io;
@@ -114,8 +116,10 @@ pub fn build(b: *Build) void {
             if (entries != null and mem.startsWith(u8, path, srctree)) b.dependOnDirectoryContents(.{ .cwd_relative = path });
     }
 
-    k.addRunStep(image, qemu, append);
-    k.addUsbStep(image, append);
+    const bundle = desktop.build(b, k.desktopTarget());
+    k.addDesktopStep(bundle);
+    k.addRunStep(image, bundle, qemu, display, append);
+    k.addUsbStep(image, bundle, append);
 }
 
 /// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
@@ -1232,7 +1236,18 @@ const Kernel = struct {
     // ----------------------------------------------------------------- running
 
     /// A path in the initrd and the contents.
-    const File = struct { []const u8, LazyPath };
+    const File = desktop.File;
+
+    fn desktopTarget(k: *Kernel) Build.ResolvedTarget {
+        return k.b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .none, .cpu_model = .baseline });
+    }
+
+    fn addDesktopStep(k: *Kernel, bundle: desktop.Bundle) void {
+        const b = k.b;
+        const step = b.step("desktop", "Build static desktop-zig and dbus-broker into zig-out/bin");
+        step.dependOn(&b.addInstallArtifact(bundle.exe, .{}).step);
+        step.dependOn(&b.addInstallArtifact(bundle.dbus, .{}).step);
+    }
 
     /// The shell of tools/init.zig and extra files for it.
     fn buildInitrd(k: *Kernel, files: []const File) LazyPath {
@@ -1261,7 +1276,7 @@ const Kernel = struct {
         return initrd;
     }
 
-    fn addRunStep(k: *Kernel, image: Image, qemu_path: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, image: Image, bundle: desktop.Bundle, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         // A build of its own, so that only running the kernel downloads QEMU.
@@ -1273,11 +1288,30 @@ const Kernel = struct {
         build_qemu.stdio = .inherit;
         b.step("qemu", "Build QEMU into qemu/zig-out").dependOn(&build_qemu.step);
 
-        const qemu = b.addSystemCommand(&.{ qemu_path orelse b.fmt("{f}/zig-out/bin/qemu-system-x86_64", .{qemu_dir}), "-nographic", "-no-reboot", "-m", "512", "-smp", "2" });
-        qemu.addArgs(&.{ "-machine", "q35,accel=kvm:tcg", "-cpu", "max", "-kernel" });
+        const qemu = b.addSystemCommand(&.{
+            qemu_path orelse b.fmt("{f}/zig-out/bin/qemu-system-x86_64", .{qemu_dir}),
+            "-serial",    "mon:stdio",
+            "-no-reboot", "-m",
+            "1024",       "-smp",
+            "2",
+        });
+        const disp = display orelse "vnc=127.0.0.1:0";
+        if (mem.eql(u8, disp, "none")) {
+            qemu.addArgs(&.{ "-display", "none" });
+        } else if (mem.startsWith(u8, disp, "vnc=")) {
+            qemu.addArgs(&.{ "-display", "none", "-vnc", disp["vnc=".len..] });
+        } else {
+            qemu.addArgs(&.{ "-display", disp });
+        }
+        qemu.addArgs(&.{
+            "-machine", "q35,accel=kvm:tcg",     "-cpu",    "max",
+            "-vga",     "none",                  "-device", "virtio-gpu-pci",
+            "-device",  "virtio-keyboard-pci",   "-device", "virtio-tablet-pci",
+            "-kernel",
+        });
         qemu.addFileArg(image.bzimage);
         qemu.addArg("-initrd");
-        qemu.addFileArg(k.buildInitrd(&.{}));
+        qemu.addFileArg(k.buildInitrd(bundle.files));
         qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
@@ -1285,7 +1319,7 @@ const Kernel = struct {
     }
 
     /// An image that UEFI firmware boots from a USB stick into the same shell.
-    fn addUsbStep(k: *Kernel, image: Image, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, image: Image, bundle: desktop.Bundle, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
         // Without these it would not start, or start with a black screen.
@@ -1302,14 +1336,15 @@ const Kernel = struct {
             }),
         });
         const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl, .cpu_model = .baseline });
-        var files: [1 + wifi_firmware.len]File = undefined;
-        files[0] = .{ "/bin/wpa_supplicant", wpa.build(b, target).getEmittedBin() };
-        for (wifi_firmware, files[1..]) |f, *file| {
+        var files: std.ArrayList(File) = .empty;
+        files.append(b.allocator, .{ "/bin/wpa_supplicant", wpa.build(b, target).getEmittedBin() }) catch @panic("OOM");
+        for (wifi_firmware) |f| {
             const fetch = k.tool("fetch");
             fetch.setName(b.fmt("fetch {s}", .{f[0]}));
-            file.* = .{ b.fmt("/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) };
+            files.append(b.allocator, .{ b.fmt("/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) }) catch @panic("OOM");
             fetch.addArgs(&.{ b.fmt("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/intel/iwlwifi/{s}", .{f[0]}), f[1] });
         }
+        files.appendSlice(b.allocator, bundle.files) catch @panic("OOM");
         const usbimage = b.addExecutable(.{
             .name = "usbimage",
             .root_module = b.createModule(.{
@@ -1329,7 +1364,7 @@ const Kernel = struct {
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", image.bzimage },
-            .{ "INITRD.IMG=", k.buildInitrd(&files) },
+            .{ "INITRD.IMG=", k.buildInitrd(files.items) },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);

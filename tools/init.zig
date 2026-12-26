@@ -36,6 +36,7 @@ const commands = [_]Command{
     .{ .name = "wifi", .usage = "[name [password]] list Wi-Fi networks or join one", .run = net.wifi },
     .{ .name = "net", .usage = "list network interfaces", .run = net.net },
     .{ .name = "ping", .usage = "host check a connection", .run = net.ping },
+    .{ .name = "desktop", .usage = "[wallpaper] start the desktop-zig compositor", .run = desktop },
     .{ .name = "dmesg", .usage = "print the kernel log", .run = dmesg },
     .{ .name = "reboot", .usage = "restart (ends QEMU under `zig build run`)", .run = restart },
     .{ .name = "poweroff", .usage = "turn the machine off; also exit or Ctrl-D", .run = powerOff },
@@ -337,6 +338,77 @@ fn uptime(_: Args) void {
     print("up {d} s, {d} MiB of {d} MiB memory free, {d} processes\n", .{
         s.uptime, s.freeram * unit >> 20, s.totalram * unit >> 20, s.procs,
     });
+}
+
+fn desktop(args: Args) void {
+    _ = linux.mkdir("/run", 0o755);
+    _ = linux.mkdir("/run/dbus", 0o755);
+    _ = linux.mkdir("/tmp/xdg-runtime", 0o700);
+    _ = linux.unlink("/run/dbus/system_bus_socket");
+    _ = linux.unlink("/tmp/desktop-session.sock");
+
+    const broker_pid = linux.fork();
+    if (!ok("fork", broker_pid)) return;
+    if (broker_pid == 0) {
+        const argv = [_:null]?[*:0]const u8{"/bin/dbus-broker"};
+        const envp = [_:null]?[*:0]const u8{ "PATH=/bin:/sbin", "HOME=/" };
+        _ = ok("/bin/dbus-broker", linux.execve("/bin/dbus-broker", &argv, &envp));
+        linux.exit_group(1);
+    }
+    defer {
+        _ = linux.kill(@intCast(broker_pid), .TERM);
+        var st: i32 = 0;
+        _ = linux.waitpid(@intCast(broker_pid), &st, 0);
+    }
+
+    var ready = false;
+    var i: usize = 0;
+    while (i < 100) : (i += 1) {
+        var st1: linux.Statx = undefined;
+        var st2: linux.Statx = undefined;
+        const ok1 = linux.errno(linux.statx(linux.AT.FDCWD, "/run/dbus/system_bus_socket", 0, .{ .TYPE = true }, &st1)) == .SUCCESS;
+        const ok2 = linux.errno(linux.statx(linux.AT.FDCWD, "/tmp/desktop-session.sock", 0, .{ .TYPE = true }, &st2)) == .SUCCESS;
+        if (ok1 and ok2) {
+            ready = true;
+            break;
+        }
+        const ts: linux.timespec = .{ .sec = 0, .nsec = 20_000_000 };
+        _ = linux.nanosleep(&ts, null);
+    }
+    if (!ready) {
+        print("desktop: dbus-broker did not start\n", .{});
+        return;
+    }
+
+    const wallpaper: [:0]const u8 = if (args.len > 0) args[0] else "/usr/share/wallpaper.png";
+    const child = linux.fork();
+    if (!ok("fork", child)) return;
+    if (child == 0) {
+        const argv = [_:null]?[*:0]const u8{ "/bin/desktop-zig", "compositor", wallpaper.ptr };
+        const envp = [_:null]?[*:0]const u8{
+            "PATH=/bin:/sbin",
+            "HOME=/",
+            "TERM=vt100",
+            "XDG_RUNTIME_DIR=/tmp/xdg-runtime",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/desktop-session.sock",
+            "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket",
+            "XDG_SESSION_ID=1",
+            "XDG_CURRENT_DESKTOP=desktop:wlroots",
+            "XDG_SESSION_DESKTOP=desktop",
+            "XDG_SESSION_TYPE=wayland",
+        };
+        _ = ok("/bin/desktop-zig", linux.execve("/bin/desktop-zig", &argv, &envp));
+        linux.exit_group(1);
+    }
+    while (true) {
+        var status: i32 = 0;
+        const done = linux.waitpid(@intCast(child), &status, 0);
+        switch (linux.errno(done)) {
+            .SUCCESS => break,
+            .INTR => continue,
+            else => break,
+        }
+    }
 }
 
 fn dmesg(_: Args) void {
