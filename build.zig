@@ -1,11 +1,3 @@
-//! Builds Linux for x86_64 with the Zig build system instead of Kbuild.
-//!
-//! The kernel's makefiles stay the source of truth: build/kbuild.zig evaluates
-//! them to learn which objects exist and how each one is compiled. This file
-//! turns that into build steps, and spells out the parts Kbuild expresses as
-//! custom rules: generated headers, the vDSO, real mode code, the staged
-//! kallsyms link and the bzImage. Compiler and linker are the ones inside Zig.
-
 const std = @import("std");
 const kb = @import("build/kbuild.zig");
 const wpa = @import("build/wpa.zig");
@@ -29,13 +21,12 @@ pub fn build(b: *Build) void {
     const rel = b.fmt("{f}", .{dep.builder.root});
     const srctree = std.Io.Dir.cwd().realPathFileAlloc(io, rel, arena) catch |err| std.debug.panic("{s}: {t}", .{ rel, err });
 
-    // $(shell) needs a directory to run in and put temporary files.
-    const scratch = b.fmt("{f}", .{b.root.join(arena, ".zig-cache/kbuild") catch @panic("OOM")});
-    std.Io.Dir.cwd().createDirPath(io, scratch) catch |err| std.debug.panic("{s}: {t}", .{ scratch, err });
-    const objtree = std.Io.Dir.cwd().realPathFileAlloc(io, scratch, arena) catch @panic("scratch");
+    const root_rel = b.fmt("{f}", .{b.root});
+    const root_dir = std.Io.Dir.cwd().realPathFileAlloc(io, if (root_rel.len == 0) "." else root_rel, arena) catch |err| std.debug.panic("{t}", .{err});
+    const objtree = b.pathJoin(&.{ root_dir, ".zig-cache/kbuild" });
+    std.Io.Dir.cwd().createDirPath(io, objtree) catch |err| std.debug.panic("{s}: {t}", .{ objtree, err });
 
-    const k = arena.create(Kernel) catch @panic("OOM");
-    k.* = .{
+    var k: Kernel = .{
         .b = b,
         .srctree = srctree,
         .objtree = objtree,
@@ -52,11 +43,11 @@ pub fn build(b: *Build) void {
     };
 
     k.release = k.kernelVersion();
-    k.addConfigSteps(b.pathJoin(&.{ std.fs.path.dirname(std.fs.path.dirname(objtree).?).?, ".config" }));
+    const config_path = b.pathJoin(&.{ root_dir, ".config" });
+    k.addConfigSteps(config_path);
 
-    const config_name = b.fmt("{f}", .{b.root.join(arena, ".config") catch @panic("OOM")});
-    const config_text = std.Io.Dir.cwd().readFileAlloc(io, config_name, arena, .unlimited) catch {
-        b.graph.poisonCache(); // A missing file cannot be tracked.
+    const config_text = std.Io.Dir.cwd().readFileAlloc(io, config_path, arena, .unlimited) catch {
+        b.graph.poisonCache();
         b.getInstallStep().dependOn(&b.addFail("no kernel configuration at .config; run `zig build defconfig` first").step);
         return;
     };
@@ -122,14 +113,11 @@ pub fn build(b: *Build) void {
     k.addUsbStep(bzimage, cpio_tool, musl_target, &.{ base_cpio, zig_cpio, icons_cpio }, append);
 }
 
-/// Names and SHA-256 of the firmware for the Intel BE201 in Lunar Lake and Arrow
-/// Lake laptops, in the newest version that this kernel and linux-firmware share.
 const wifi_firmware = [_][2][]const u8{
     .{ "iwlwifi-bz-b0-fm-c0-c107.ucode", "75117e1bc7139e1aae3aff8af24a1118ad3f286e9473b547bedfde29868044d1" },
     .{ "iwlwifi-bz-b0-fm-c0.pnvm", "2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c" },
 };
 
-/// Sources and headers produced by the rules in `Kernel.generate`.
 fn isGenerated(shared: *mk.Shared, arena: mem.Allocator, srctree: []const u8, rel: []const u8) bool {
     const known = [_][]const u8{
         "arch/x86/entry/vdso/vdso64/vdso64-image.c",
@@ -152,16 +140,13 @@ fn isGenerated(shared: *mk.Shared, arena: mem.Allocator, srctree: []const u8, re
     return shared.exists(std.fs.path.join(arena, &.{ srctree, from }) catch @panic("OOM"));
 }
 
-/// A directory of generated files laid out like Kbuild's object tree.
 const Tree = struct {
     wf: *Build.Step.WriteFile,
     files: std.array_hash_map.String(void) = .empty,
     dirs: std.array_hash_map.String(void) = .empty,
 
-    fn init(b: *Build) *Tree {
-        const t = b.allocator.create(Tree) catch @panic("OOM");
-        t.* = .{ .wf = b.addWriteFiles() };
-        return t;
+    fn init(b: *Build) Tree {
+        return .{ .wf = b.addWriteFiles() };
     }
 
     fn note(t: *Tree, path: []const u8) void {
@@ -181,13 +166,12 @@ const Tree = struct {
         _ = t.wf.add(path, contents);
     }
 
-    fn at(t: *Tree, path: []const u8) LazyPath {
+    fn at(t: *const Tree, path: []const u8) LazyPath {
         return t.wf.getDirectory().path(t.wf.step.owner, path);
     }
 
-    /// Starts a new tree with everything in this one.
-    fn extend(t: *Tree) *Tree {
-        const new = init(t.wf.step.owner);
+    fn extend(t: *const Tree) Tree {
+        var new = init(t.wf.step.owner);
         for (t.files.keys()) |f| new.put(f, t.at(f));
         return new;
     }
@@ -203,10 +187,8 @@ const Kernel = struct {
     shared: mk.Shared,
     kbuild: kb.Kbuild = undefined,
     release: []const u8 = "",
-    /// Headers and sources that do not depend on compiled kernel objects.
-    gen: *Tree = undefined,
-    /// The part of `gen` that host tools may include.
-    base: *Tree = undefined,
+    gen: Tree = undefined,
+    base: Tree = undefined,
     objtool: ?*Build.Step.Compile = null,
     compiled: std.array_hash_map.Auto(usize, LazyPath) = .empty,
 
@@ -232,7 +214,6 @@ const Kernel = struct {
         return b.fmt("{s}.{s}.{s}{s}", .{ parts[0], parts[1], parts[2], parts[3] });
     }
 
-    /// Options whose build rules have no counterpart here.
     fn unsupported(k: *Kernel) ?[]const u8 {
         const c = k.config;
         if (!c.enabled("X86_64")) return "only x86_64 configurations are supported";
@@ -250,8 +231,6 @@ const Kernel = struct {
             if (c.string(k.b.allocator, name).len > 0) return k.b.fmt("CONFIG_{s} must be empty", .{name});
         return null;
     }
-
-    // ------------------------------------------------------------------ tools
 
     fn hostTool(k: *Kernel, name: []const u8, files: []const []const u8, flags: []const []const u8, includes: []const LazyPath) *Build.Step.Compile {
         const b = k.b;
@@ -335,12 +314,12 @@ const Kernel = struct {
             .sanitize_c = .off,
         });
         const root = dep.builder.root;
-        const dir = std.Io.Dir.cwd().openDir(b.graph.io, b.fmt("{f}", .{root.join(b.allocator, "libelf") catch @panic("OOM")}), .{ .iterate = true }) catch |err|
+        var dir = std.Io.Dir.cwd().openDir(b.graph.io, b.fmt("{f}", .{root.join(b.allocator, "libelf") catch @panic("OOM")}), .{ .iterate = true }) catch |err|
             std.debug.panic("elfutils: {t}", .{err});
+        defer dir.close(b.graph.io);
         var files: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
         while (it.next(b.graph.io) catch null) |e| {
-            // Compressed sections would need zlib and zstd; objtool never sees any.
             const skip = [_][]const u8{ "nlist.c", "elf_compress.c", "elf_compress_gnu.c" };
             if (!mem.endsWith(u8, e.name, ".c")) continue;
             for (skip) |s| {
@@ -360,7 +339,6 @@ const Kernel = struct {
             .target = k.host,
             .optimize = .fast,
         }) }));
-        // What configure would find with musl and no compression libraries.
         const config = b.addWriteFiles();
         _ = config.add("config.h",
             \\#define PACKAGE "elfutils"
@@ -384,8 +362,6 @@ const Kernel = struct {
         return b.addLibrary(.{ .name = "elf", .root_module = mod, .linkage = .static });
     }
 
-    // ----------------------------------------------------------- configuration
-
     fn addConfigSteps(k: *Kernel, config: []const u8) void {
         const b = k.b;
         const conf = k.hostTool("conf", &.{
@@ -393,7 +369,6 @@ const Kernel = struct {
             "scripts/kconfig/menu.c", "scripts/kconfig/preprocess.c", "scripts/kconfig/symbol.c",
             "scripts/kconfig/util.c",
         }, &.{}, &.{k.src("scripts/kconfig")});
-        // The language parser, which is flex and bison input in the kernel.
         const headers = b.addTranslateC(.{
             .root_source_file = b.addWriteFiles().add("kconfig.h",
                 \\#include <stdio.h>
@@ -416,6 +391,8 @@ const Kernel = struct {
         });
         parser.addImport("c", headers.createModule());
         conf.root_module.addObject(b.addObject(.{ .name = "kconfig", .root_module = parser }));
+        const zig = b.graph.zig_exe;
+        const cc_version = mem.trim(u8, mem.sliceTo(b.run(&.{ zig, "clang", "--version" }), '\n'), " ");
         for ([_][3][]const u8{
             .{ "defconfig", "--defconfig=arch/x86/configs/x86_64_defconfig", "Write .config with the x86_64 defaults" },
             .{ "olddefconfig", "--olddefconfig", "Complete .config after editing it" },
@@ -426,7 +403,6 @@ const Kernel = struct {
             run.setName(s[0]);
             run.addArgs(&.{ s[1], "Kconfig" });
             run.setCwd(.{ .cwd_relative = k.objtree });
-            const zig = b.graph.zig_exe;
             for ([_][2][]const u8{
                 .{ "srctree", k.srctree },
                 .{ "KCONFIG_CONFIG", config },
@@ -445,7 +421,7 @@ const Kernel = struct {
                 .{ "RUSTC", "false" },
                 .{ "BINDGEN", "false" },
                 .{ "CONFIG_SHELL", "sh" },
-                .{ "CC_VERSION_TEXT", mem.trim(u8, mem.sliceTo(b.run(&.{ zig, "clang", "--version" }), '\n'), " ") },
+                .{ "CC_VERSION_TEXT", cc_version },
                 .{ "RUSTC_VERSION_TEXT", "" },
                 .{ "PAHOLE_VERSION", "0" },
             }) |e| run.setEnvironmentVariable(e[0], e[1]);
@@ -454,10 +430,7 @@ const Kernel = struct {
         }
     }
 
-    // --------------------------------------------------------------- compiling
-
-    /// Adds kernel compiler flags, pointing object tree paths at `trees`.
-    fn addFlags(run: *Run, flags: []const []const u8, trees: []const *Tree) void {
+    fn addFlags(run: *Run, flags: []const []const u8, trees: []const *const Tree) void {
         var i: usize = 0;
         while (i < flags.len) : (i += 1) {
             const f = flags[i];
@@ -489,15 +462,13 @@ const Kernel = struct {
     }
 
     const Source = union(enum) {
-        /// Relative to the kernel tree.
         tree: []const u8,
         generated: LazyPath,
     };
 
-    fn clang(k: *Kernel, name: []const u8, flags: []const []const u8, mode: []const []const u8, source: Source, out: []const u8, trees: []const *Tree) LazyPath {
+    fn clang(k: *Kernel, name: []const u8, flags: []const []const u8, mode: []const []const u8, source: Source, out: []const u8, trees: []const *const Tree) LazyPath {
         const run = k.system(name, &.{ k.b.graph.zig_exe, "clang" });
         addFlags(run, flags, trees);
-        // .incbin paths in assembly are relative to the object tree.
         if (source == .tree and mem.endsWith(u8, source.tree, ".S")) for (trees) |t|
             run.addDirectoryArg2(t.wf.getDirectory(), .{ .prefix = "-I" });
         run.addArgs(&.{ "-MMD", "-MF" });
@@ -506,7 +477,6 @@ const Kernel = struct {
         run.addArg("-o");
         const result = run.addOutputFileArg2(out, .{});
         switch (source) {
-            // Absolute, because the flags map this prefix away in __FILE__.
             .tree => |p| run.addArg(k.b.pathJoin(&.{ k.srctree, p })),
             .generated => |p| run.addFileArg(p),
         }
@@ -524,12 +494,11 @@ const Kernel = struct {
         return result;
     }
 
-    /// The compiled object with the given index in the Kbuild tree.
-    fn object(k: *Kernel, index: usize, extra: []const *Tree) LazyPath {
+    fn object(k: *Kernel, index: usize, extra: []const *const Tree) LazyPath {
         const b = k.b;
         if (k.compiled.get(index)) |p| return p;
         const o = k.kbuild.tree.objects.items[index];
-        const base = std.fs.path.basename(o.stem);
+        const out_name = b.fmt("{s}.o", .{std.fs.path.basename(o.stem)});
         const result = if (o.objcopy) |args| blk: {
             const input = k.object(k.kbuild.tree.by_stem.get(o.source).?, extra);
             const prefix = "--prefix-symbols=";
@@ -537,11 +506,11 @@ const Kernel = struct {
                 const run = k.tool("prefix-symbols");
                 run.addArg(args[0][prefix.len..]);
                 run.addFileArg(input);
-                break :blk run.addOutputFileArg2(b.fmt("{s}.o", .{base}), .{});
+                break :blk run.addOutputFileArg2(out_name, .{});
             }
             const run = k.tool("stubcopy");
             run.addFileArg(input);
-            const out = run.addOutputFileArg2(b.fmt("{s}.o", .{base}), .{});
+            const out = run.addOutputFileArg2(out_name, .{});
             const remove = "--remove-section=";
             for (args) |a| {
                 if (!mem.startsWith(u8, a, remove)) std.debug.panic("{s}: objcopy {s} is not supported", .{ o.stem, a });
@@ -549,24 +518,26 @@ const Kernel = struct {
             }
             break :blk out;
         } else blk: {
-            const trees = mem.concat(b.allocator, *Tree, &.{ extra, &.{k.gen} }) catch @panic("OOM");
+            var tree_buf: [4]*const Tree = undefined;
+            @memcpy(tree_buf[0..extra.len], extra);
+            tree_buf[extra.len] = &k.gen;
+            const trees = tree_buf[0 .. extra.len + 1];
             const source: Source = if (k.exists(o.source)) .{ .tree = o.source } else for (trees) |t| {
                 if (t.files.contains(o.source)) break .{ .generated = t.at(o.source) };
             } else std.debug.panic("nothing generates {s}", .{o.source});
             const name = b.fmt("{s} {s}.o", .{ if (o.lang == .c) "CC" else "AS", o.stem });
-            const out = k.clang(name, o.flags, &.{"-c"}, source, b.fmt("{s}.o", .{base}), trees);
-            break :blk if (o.objtool.len > 0) k.runObjtool(o.objtool, out, b.fmt("{s}.o", .{base})) else out;
+            const out = k.clang(name, o.flags, &.{"-c"}, source, out_name, trees);
+            break :blk if (o.objtool.len > 0) k.runObjtool(o.objtool, out, out_name) else out;
         };
         k.compiled.put(b.allocator, index, result) catch @panic("OOM");
         return result;
     }
 
-    fn addObjects(k: *Kernel, run: *Run, list: []const usize, extra: []const *Tree) void {
+    fn addObjects(k: *Kernel, run: *Run, list: []const usize, extra: []const *const Tree) void {
         for (list) |i| run.addFileArg(k.object(i, extra));
     }
 
-    /// Preprocesses a linker script.
-    fn linkerScript(k: *Kernel, m: *mk.Make, path: []const u8, trees: []const *Tree) LazyPath {
+    fn linkerScript(k: *Kernel, m: *mk.Make, path: []const u8, trees: []const *const Tree) LazyPath {
         const flags = k.kbuild.argsFor(m, path, "cpp_flags");
         return k.clang(
             k.b.fmt("LDS {s}", .{path}),
@@ -578,8 +549,6 @@ const Kernel = struct {
         );
     }
 
-    // -------------------------------------------------------------- generating
-
     fn awk(k: *Kernel, script: []const u8, input: []const u8, out: []const u8) LazyPath {
         const run = k.system(k.b.fmt("GEN {s}", .{out}), &.{ "awk", "-f" });
         run.addFileArg(k.src(script));
@@ -587,15 +556,13 @@ const Kernel = struct {
         return run.captureStdOut(.{ .basename = out });
     }
 
-    /// Runs a host tool that prints a file, or takes the output as argument.
     fn printed(k: *Kernel, exe: *Build.Step.Compile, inputs: []const LazyPath, out: []const u8) LazyPath {
         const run = k.b.addRunArtifact(exe);
         for (inputs) |i| run.addFileArg(i);
         return run.captureStdOut(.{ .basename = out });
     }
 
-    /// Compiles a file of `->NAME value` markers and turns it into a header.
-    fn offsetsHeader(k: *Kernel, m: *mk.Make, stem: []const u8, guard: []const u8, out: []const u8, trees: []const *Tree) LazyPath {
+    fn offsetsHeader(k: *Kernel, m: *mk.Make, stem: []const u8, guard: []const u8, out: []const u8, trees: []const *const Tree) LazyPath {
         const dir = m.get("obj");
         const target = if (mem.eql(u8, dir, ".")) k.b.fmt("./{s}.s", .{stem}) else k.b.fmt("{s}.s", .{stem});
         const flags = k.kbuild.argsFor(m, target, "c_flags");
@@ -615,14 +582,13 @@ const Kernel = struct {
         return run.addOutputFileArg2(out, .{});
     }
 
-    /// `make prepare`: every header other code includes.
     fn prepare(k: *Kernel) void {
         const b = k.b;
         const a = b.allocator;
         const c = k.config;
-        const t = Tree.init(b);
-        k.base = t;
-        t.text("lib/crc/.keep", ""); // Makes "../../include/generated" resolve.
+        k.base = Tree.init(b);
+        const t = &k.base;
+        t.text("lib/crc/.keep", "");
 
         t.text("include/generated/autoconf.h", c.autoconfHeader(a));
         t.text("include/generated/utsrelease.h", b.fmt("#define UTS_RELEASE \"{s}\"\n", .{k.release}));
@@ -635,7 +601,9 @@ const Kernel = struct {
             \\
         , .{
             c.string(a, "CC_VERSION_TEXT"),
-            lld_version / 10000, lld_version / 100 % 100, lld_version % 100,
+            lld_version / 10000,
+            lld_version / 100 % 100,
+            lld_version % 100,
         }));
         var version: [3]u32 = @splat(0);
         var it = mem.splitScalar(u8, k.release, '.');
@@ -654,7 +622,6 @@ const Kernel = struct {
             t.put("include/generated/timeconst.h", run.addOutputFileArg2("timeconst.h", .{}));
         }
 
-        // Wrappers for headers the architecture takes from asm-generic.
         const asm_dir = "arch/x86/include/generated/asm";
         const uapi_dir = "arch/x86/include/generated/uapi/asm";
         for ([_][2][]const u8{ .{ asm_dir, "include/asm-generic" }, .{ uapi_dir, "include/uapi/asm-generic" } }) |d|
@@ -687,20 +654,17 @@ const Kernel = struct {
             t.put(asm_dir ++ "/orc_hash.h", run.captureStdOut(.{ .basename = "orc_hash.h" }));
         }
 
-        // Constants the compiler has to compute, each needing the previous ones.
-        var m = k.kbuild.enter(&k.kbuild.top, ".", a);
-        const t1 = t.extend();
+        var m = k.kbuild.enter(&k.kbuild.top, ".");
+        var t1 = t.extend();
         t1.put("include/generated/bounds.h", k.offsetsHeader(&m, "kernel/bounds", "__LINUX_BOUNDS_H__", "bounds.h", &.{t}));
-        const t2 = t1.extend();
-        t2.put("include/generated/asm-offsets.h", k.offsetsHeader(&m, "arch/x86/kernel/asm-offsets", "__ASM_OFFSETS_H__", "asm-offsets.h", &.{t1}));
-        const t3 = t2.extend();
+        var t2 = t1.extend();
+        t2.put("include/generated/asm-offsets.h", k.offsetsHeader(&m, "arch/x86/kernel/asm-offsets", "__ASM_OFFSETS_H__", "asm-offsets.h", &.{&t1}));
+        k.gen = t2.extend();
         if (k.exists("kernel/sched/rq-offsets.c"))
-            t3.put("include/generated/rq-offsets.h", k.offsetsHeader(&m, "kernel/sched/rq-offsets", "__RQ_OFFSETS_H__", "rq-offsets.h", &.{t2}));
-        k.gen = t3;
-        k.generate(t3);
+            k.gen.put("include/generated/rq-offsets.h", k.offsetsHeader(&m, "kernel/sched/rq-offsets", "__RQ_OFFSETS_H__", "rq-offsets.h", &.{&t2}));
+        k.generate(&k.gen);
     }
 
-    /// Sources and private headers generated for single directories.
     fn generate(k: *Kernel, t: *Tree) void {
         const b = k.b;
         const c = k.config;
@@ -714,7 +678,6 @@ const Kernel = struct {
             t.put("arch/x86/kernel/cpu/capflags.c", out);
         }
         t.put("arch/x86/lib/inat-tables.c", k.awk("arch/x86/tools/gen-insn-attr-x86.awk", "arch/x86/lib/x86-opcode-map.txt", "inat-tables.c"));
-        // Lets `../kernel/cpu/capflags.c` and `../voffset.h` resolve.
         t.text("arch/x86/boot/.keep", "");
         t.text("arch/x86/boot/compressed/.keep", "");
 
@@ -771,7 +734,7 @@ const Kernel = struct {
         if (objects.contains("net/wireless/shipped-certs")) {
             const run = k.tool("regdb-certs");
             t.put("net/wireless/shipped-certs.c", run.addOutputFileArg2("shipped-certs.c", .{}));
-            var m = k.kbuild.enter(&k.kbuild.top, "net/wireless", b.allocator);
+            var m = k.kbuild.enter(&k.kbuild.top, "net/wireless");
             for (mk.split(b.allocator, m.expand("$(sort $(wildcard $(src)/certs/*.hex))"))) |f| run.addFileArg(.{ .cwd_relative = f });
         }
         if (objects.contains("drivers/scsi/scsi_sysfs")) {
@@ -786,7 +749,6 @@ const Kernel = struct {
             t.put("security/selinux/av_permissions.h", run.addOutputFileArg2("av_permissions.h", .{}));
         }
 
-        // Empty key material: `unsupported` rejects configurations with keys.
         t.text("certs/x509_certificate_list", "");
         t.text("certs/signing_key.x509", "");
         t.text("certs/blacklist_hash_list", "NULL\n");
@@ -817,8 +779,6 @@ const Kernel = struct {
         return all[0..@min(all.len, 64)];
     }
 
-    // ----------------------------------------------------------------- linking
-
     fn buildKernel(k: *Kernel) LazyPath {
         const b = k.b;
         const c = k.config;
@@ -829,13 +789,13 @@ const Kernel = struct {
             "arch/x86/tools/relocs_32.c", "arch/x86/tools/relocs_64.c", "arch/x86/tools/relocs_common.c",
         }, &.{}, &.{ k.src("tools/include"), k.src("arch/x86/tools") });
 
-        const images = Tree.init(b);
-        k.buildVdso(images, "64", "arch/x86/entry/vdso/vdso64");
-        if (c.enabled("COMPAT_32")) k.buildVdso(images, "32", "arch/x86/entry/vdso/vdso32");
-        k.buildRealmode(images, relocs);
+        var images = Tree.init(b);
+        k.buildVdso(&images, "64", "arch/x86/entry/vdso/vdso64");
+        if (c.enabled("COMPAT_32")) k.buildVdso(&images, "32", "arch/x86/entry/vdso/vdso32");
+        k.buildRealmode(&images, relocs);
 
-        const vmlinux_o = k.linkVmlinuxObject(images);
-        const post = k.modpost(vmlinux_o, images);
+        const vmlinux_o = k.linkVmlinuxObject(&images);
+        const post = k.modpost(vmlinux_o, &images);
         const vmlinux = k.linkVmlinux(vmlinux_o, post);
         const bzimage = k.buildBzImage(vmlinux.file, relocs);
 
@@ -865,9 +825,9 @@ const Kernel = struct {
 
     fn buildVdso(k: *Kernel, images: *Tree, bits: []const u8, dir: []const u8) void {
         const b = k.b;
-        var m = k.kbuild.enter(&k.kbuild.top, dir, b.allocator);
+        var m = k.kbuild.enter(&k.kbuild.top, dir);
         const objs = k.kbuild.objects(&m, m.words("vobjs-y"));
-        const lds = k.linkerScript(&m, b.fmt("{s}/vdso{s}.lds", .{ dir, bits }), &.{k.gen});
+        const lds = k.linkerScript(&m, b.fmt("{s}/vdso{s}.lds", .{ dir, bits }), &.{&k.gen});
 
         const link = k.lld(b.fmt("vdso{s}.so.dbg", .{bits}), &.{"-o"});
         const dbg = link.addOutputFileArg2("vdso.so.dbg", .{});
@@ -895,15 +855,15 @@ const Kernel = struct {
     fn buildRealmode(k: *Kernel, images: *Tree, relocs: *Build.Step.Compile) void {
         const b = k.b;
         const dir = "arch/x86/realmode/rm";
-        var parent = k.kbuild.enter(&k.kbuild.top, "arch/x86/realmode", b.allocator);
-        var m = k.kbuild.enter(&parent, dir, b.allocator);
+        var parent = k.kbuild.enter(&k.kbuild.top, "arch/x86/realmode");
+        var m = k.kbuild.enter(&parent, dir);
         const objs = k.kbuild.objects(&m, m.words("REALMODE_OBJS"));
 
         const symbols = k.tool("pasyms");
-        const tree = Tree.init(b);
+        var tree = Tree.init(b);
         tree.put(dir ++ "/pasyms.h", symbols.addOutputFileArg2("pasyms.h", .{}));
         k.addObjects(symbols, objs, &.{});
-        const lds = k.linkerScript(&m, dir ++ "/realmode.lds", &.{ tree, k.gen });
+        const lds = k.linkerScript(&m, dir ++ "/realmode.lds", &.{ &tree, &k.gen });
 
         const link = k.lld("realmode.elf", k.kbuild.argsFor(&m, dir ++ "/realmode.elf", "ld_flags"));
         link.addFileArg(lds);
@@ -921,7 +881,6 @@ const Kernel = struct {
         images.put(dir ++ "/realmode.bin", bin.addOutputFileArg2("realmode.bin", .{}));
     }
 
-    /// Everything built in, linked into one relocatable file and checked by objtool.
     fn linkVmlinuxObject(k: *Kernel, images: *Tree) LazyPath {
         const tree = &k.kbuild.tree;
         const link = k.lld("vmlinux.o", k.kbuild.top.words("KBUILD_LDFLAGS"));
@@ -938,7 +897,6 @@ const Kernel = struct {
         return k.runObjtool(args, out, "vmlinux.o");
     }
 
-    /// The compiled constant tables of /proc/kallsyms for a linked kernel.
     fn kallsyms(k: *Kernel, exe: *Build.Step.Compile, pass: usize, input: ?LazyPath) struct { object: LazyPath, map: ?LazyPath } {
         const b = k.b;
         const run = k.tool("kallsyms");
@@ -955,7 +913,7 @@ const Kernel = struct {
         for ([_][]const u8{ "NOSTDINC_FLAGS", "LINUXINCLUDE", "KBUILD_CPPFLAGS", "KBUILD_AFLAGS", "KBUILD_AFLAGS_KERNEL" }) |name|
             flags.appendSlice(b.allocator, mk.shellSplit(b.allocator, k.kbuild.top.get(name))) catch @panic("OOM");
         const cc = k.system(b.fmt("AS kallsyms pass {d}", .{pass}), &.{ b.graph.zig_exe, "clang" });
-        addFlags(cc, flags.items, &.{k.gen});
+        addFlags(cc, flags.items, &.{&k.gen});
         cc.addDirectoryArg2(data.dirname(), .{ .prefix = "-I" });
         cc.addFileInput(data);
         cc.addArgs(&.{ "-c", "-o" });
@@ -964,8 +922,6 @@ const Kernel = struct {
         return .{ .object = object_file, .map = map };
     }
 
-    /// scripts/link-vmlinux.sh: the symbol table is part of the kernel it
-    /// describes, so link until it stops moving.
     fn linkVmlinux(k: *Kernel, vmlinux_o: LazyPath, post: Modpost) struct { file: LazyPath, map: LazyPath } {
         const b = k.b;
         const c = k.config;
@@ -973,14 +929,14 @@ const Kernel = struct {
             "scripts/kallsyms.c", "scripts/kallsyms-sysmap.c", "scripts/elf-parse.c",
         }, &.{}, &.{ k.src("tools/include"), k.src("scripts") });
 
-        var m = k.kbuild.enter(&k.kbuild.top, "arch/x86/kernel", b.allocator);
-        const lds = k.linkerScript(&m, "arch/x86/kernel/vmlinux.lds", &.{k.gen});
+        var m = k.kbuild.enter(&k.kbuild.top, "arch/x86/kernel");
+        const lds = k.linkerScript(&m, "arch/x86/kernel/vmlinux.lds", &.{&k.gen});
         const export_info = k.kbuild.final(".vmlinux.export.o", false);
         var export_o = k.clang("CC .vmlinux.export.o", export_info.flags, &.{"-c"}, .{
             .generated = post.dir.path(b, ".vmlinux.export.c"),
-        }, "vmlinux.export.o", &.{k.gen});
+        }, "vmlinux.export.o", &.{&k.gen});
         if (export_info.objtool.len > 0) export_o = k.runObjtool(export_info.objtool, export_o, "vmlinux.export.o");
-        var init = k.kbuild.enter(&k.kbuild.top, "init", b.allocator);
+        var init = k.kbuild.enter(&k.kbuild.top, "init");
         const timestamp_o = k.object(k.kbuild.object(&init, "init/version-timestamp.o").?, &.{});
 
         var syms = k.kallsyms(exe, 0, null);
@@ -1038,7 +994,7 @@ const Kernel = struct {
         const b = k.b;
         const c = k.config;
         const dir = "arch/x86/boot";
-        const tree = Tree.init(b);
+        var tree = Tree.init(b);
         tree.text(dir ++ "/compressed/.keep", "");
 
         const voffset = k.tool("voffset");
@@ -1059,7 +1015,6 @@ const Kernel = struct {
             tree.put(dir ++ "/cpustr.h", k.printed(mkcpustr, &.{}, "cpustr.h"));
         }
 
-        // The compressed kernel, wrapped in an object file.
         const strip = k.tool("strip");
         strip.addFileArg(vmlinux);
         const stripped = strip.addOutputFileArg2("vmlinux.bin", .{});
@@ -1077,20 +1032,20 @@ const Kernel = struct {
         }
         const mkpiggy = k.hostTool("mkpiggy", &.{dir ++ "/compressed/mkpiggy.c"}, &.{}, &.{k.src("tools/include")});
         const piggy = b.addRunArtifact(mkpiggy);
-        piggy.setCwd(gz.dirname()); // The name ends up in an .incbin.
+        piggy.setCwd(gz.dirname());
         piggy.addFileArg(gz);
         tree.put(dir ++ "/compressed/piggy.S", piggy.captureStdOut(.{ .basename = "piggy.S" }));
         tree.put(dir ++ "/compressed/vmlinux.bin.gz", gz);
 
-        var cm = k.kbuild.enter(&k.kbuild.top, dir ++ "/compressed", b.allocator);
+        var cm = k.kbuild.enter(&k.kbuild.top, dir ++ "/compressed");
         const names = cm.words("vmlinux-objs-y");
         var objs: std.ArrayList([]const u8) = .empty;
         for (names) |n| if (mem.endsWith(u8, n, ".o")) objs.append(b.allocator, n) catch @panic("OOM");
         const list = k.kbuild.objects(&cm, objs.items);
-        const lds = k.linkerScript(&cm, dir ++ "/compressed/vmlinux.lds", &.{ tree, k.gen });
+        const lds = k.linkerScript(&cm, dir ++ "/compressed/vmlinux.lds", &.{ &tree, &k.gen });
         const link = k.lld("compressed/vmlinux", k.kbuild.argsFor(&cm, dir ++ "/compressed/vmlinux", "ld_flags"));
         link.addFileArg(lds);
-        k.addObjects(link, list, &.{tree});
+        k.addObjects(link, list, &.{&tree});
         for (cm.words("vmlinux-libs-y")) |path| {
             const lib_dir = std.fs.path.dirname(if (mem.startsWith(u8, path, "./")) path[2..] else path).?;
             const lib = k.kbuild.tree.library(lib_dir) orelse std.debug.panic("no objects for {s}", .{path});
@@ -1103,17 +1058,16 @@ const Kernel = struct {
 
         const zoffset = k.tool("zoffset");
         zoffset.addFileArg(compressed);
-        const setup_tree = Tree.init(b);
+        var setup_tree = Tree.init(b);
         setup_tree.put(dir ++ "/zoffset.h", zoffset.addOutputFileArg2("zoffset.h", .{}));
 
-        // The real mode part that the boot loader enters.
-        var sm = k.kbuild.enter(&k.kbuild.top, dir, b.allocator);
+        var sm = k.kbuild.enter(&k.kbuild.top, dir);
         k.kbuild.inherit = &.{dir ++ "/bzImage"};
         const setup_objs = k.kbuild.objects(&sm, sm.words("setup-y"));
         k.kbuild.inherit = &.{};
         const setup = k.lld("setup.elf", k.kbuild.argsFor(&sm, dir ++ "/setup.elf", "ld_flags"));
         setup.addFileArg(k.src(dir ++ "/setup.ld"));
-        k.addObjects(setup, setup_objs, &.{ setup_tree, tree });
+        k.addObjects(setup, setup_objs, &.{ &setup_tree, &tree });
         setup.addArg("-o");
         const setup_elf = setup.addOutputFileArg2("setup.elf", .{});
 
@@ -1131,10 +1085,7 @@ const Kernel = struct {
         return image.addOutputFileArg2("bzImage", .{});
     }
 
-    // ----------------------------------------------------------------- modules
-
     const Modpost = struct {
-        /// Holds a `.mod.c` per module and `.vmlinux.export.c`.
         dir: LazyPath,
         symvers: LazyPath,
         objects: []const LazyPath,
@@ -1145,15 +1096,14 @@ const Kernel = struct {
         const c = k.config;
         const a = b.allocator;
 
-        var sm = k.kbuild.enter(&k.kbuild.top, "scripts/mod", a);
+        var sm = k.kbuild.enter(&k.kbuild.top, "scripts/mod");
         const headers = b.addWriteFiles();
-        _ = headers.addCopyFile(k.offsetsHeader(&sm, "scripts/mod/devicetable-offsets", "__DEVICETABLE_OFFSETS_H__", "devicetable-offsets.h", &.{k.gen}), "devicetable-offsets.h");
+        _ = headers.addCopyFile(k.offsetsHeader(&sm, "scripts/mod/devicetable-offsets", "__DEVICETABLE_OFFSETS_H__", "devicetable-offsets.h", &.{&k.gen}), "devicetable-offsets.h");
         _ = headers.add("elfconfig.h", "#define KERNEL_ELFCLASS ELFCLASS64\n#define KERNEL_ELFDATA ELFDATA2LSB\n#define MODULE_SYMBOL_PREFIX \"\"\n");
         const exe = k.hostTool("modpost", &.{
             "scripts/mod/modpost.c", "scripts/mod/file2alias.c", "scripts/mod/sumversion.c", "scripts/mod/symsearch.c",
         }, &.{}, &.{ headers.getDirectory(), k.src("scripts/mod") });
 
-        // modpost writes next to its inputs, so kbtool stages them.
         const run = k.tool("modpost");
         run.setName("MODPOST Module.symvers");
         const dir = run.addOutputDirectoryArg2("modpost", .{});
@@ -1188,19 +1138,20 @@ const Kernel = struct {
         const modules = k.kbuild.tree.modules.items;
         if (modules.len == 0) return;
 
-        var scripts = k.kbuild.enter(&k.kbuild.top, "scripts", a);
-        const lds = k.linkerScript(&scripts, "scripts/module.lds", &.{k.gen});
+        var scripts = k.kbuild.enter(&k.kbuild.top, "scripts");
+        const lds = k.linkerScript(&scripts, "scripts/module.lds", &.{&k.gen});
         const common = k.kbuild.final(".module-common.o", true);
-        var common_o = k.clang("CC .module-common.o", common.flags, &.{"-c"}, .{ .tree = "scripts/module-common.c" }, "module-common.o", &.{k.gen});
+        var common_o = k.clang("CC .module-common.o", common.flags, &.{"-c"}, .{ .tree = "scripts/module-common.c" }, "module-common.o", &.{&k.gen});
         if (common.objtool.len > 0) common_o = k.runObjtool(common.objtool, common_o, "module-common.o");
 
         var order: std.ArrayList(u8) = .empty;
         for (modules, post.objects) |module, object_file| {
             const base = std.fs.path.basename(module.name);
+            const mod_name = b.fmt("{s}.mod.o", .{base});
             var mod_o = k.clang(b.fmt("CC [M] {s}.mod.o", .{module.name}), module.mod.flags, &.{"-c"}, .{
                 .generated = post.dir.path(b, b.fmt("{s}.mod.c", .{module.name})),
-            }, b.fmt("{s}.mod.o", .{base}), &.{k.gen});
-            if (module.mod.objtool.len > 0) mod_o = k.runObjtool(module.mod.objtool, mod_o, b.fmt("{s}.mod.o", .{base}));
+            }, mod_name, &.{&k.gen});
+            if (module.mod.objtool.len > 0) mod_o = k.runObjtool(module.mod.objtool, mod_o, mod_name);
 
             const link = k.lld(b.fmt("[M] {s}.ko", .{module.name}), &.{"-r"});
             for ([_][]const u8{ "KBUILD_LDFLAGS", "KBUILD_LDFLAGS_MODULE", "LDFLAGS_MODULE" }) |v| link.addArgs(k.kbuild.top.words(v));
@@ -1215,8 +1166,6 @@ const Kernel = struct {
         install.dependOn(&b.addInstallFile(b.addWriteFiles().add("modules.order", order.items), b.fmt("{s}/modules.order", .{install_dir})).step);
         install.dependOn(&b.addInstallFile(post.symvers, "boot/Module.symvers").step);
     }
-
-    // ----------------------------------------------------------------- running
 
     const File = desktop.File;
     const Symlink = desktop.Symlink;
@@ -1301,20 +1250,22 @@ const Kernel = struct {
     fn addRunStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, initrd_parts: []const LazyPath, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
-        // A build of its own, so that only running the kernel downloads QEMU.
         const qemu_dir = b.root.join(b.allocator, "qemu") catch @panic("OOM");
         const build_qemu = b.addSystemCommand(&.{ b.graph.zig_exe, "build" });
         build_qemu.setName("build QEMU");
         build_qemu.setCwd(b.path("qemu"));
-        build_qemu.has_side_effects = true; // It has its own cache.
+        build_qemu.has_side_effects = true;
         build_qemu.stdio = .inherit;
         b.step("qemu", "Build QEMU into qemu/zig-out").dependOn(&build_qemu.step);
 
         const qemu = b.addSystemCommand(&.{
             qemu_path orelse b.fmt("{f}/zig-out/bin/qemu-system-x86_64", .{qemu_dir}),
-            "-serial",    "mon:stdio",
-            "-no-reboot", "-m",
-            "2048",       "-smp",
+            "-serial",
+            "mon:stdio",
+            "-no-reboot",
+            "-m",
+            "2048",
+            "-smp",
             "2",
         });
         const disp = display orelse "vnc=127.0.0.1:0";
@@ -1326,10 +1277,10 @@ const Kernel = struct {
             qemu.addArgs(&.{ "-display", disp });
         }
         qemu.addArgs(&.{
-            "-machine", "q35,accel=kvm:tcg",     "-cpu",    "max",
-            "-vga",     "none",                  "-device", "virtio-gpu-pci",
-            "-device",  "virtio-keyboard-pci",   "-device", "virtio-tablet-pci",
-            "-netdev",  "user,id=net0",          "-device", "virtio-net-pci,netdev=net0",
+            "-machine", "q35,accel=kvm:tcg",   "-cpu",    "max",
+            "-vga",     "none",                "-device", "virtio-gpu-pci",
+            "-device",  "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
+            "-netdev",  "user,id=net0",        "-device", "virtio-net-pci,netdev=net0",
             "-kernel",
         });
         qemu.addFileArg(bzimage);
@@ -1341,11 +1292,9 @@ const Kernel = struct {
         b.step("run", "Boot the kernel in QEMU into a small shell").dependOn(&qemu.step);
     }
 
-    /// An image that UEFI firmware boots from a USB stick into the same shell.
     fn addUsbStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, musl_target: Build.ResolvedTarget, initrd_parts: []const LazyPath, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
-        // Without these it would not start, or start with a black screen.
         for ([_][]const u8{ "EFI_STUB", "BLK_DEV_INITRD", "DRM_EFIDRM", "FRAMEBUFFER_CONSOLE" }) |name| {
             if (!k.config.enabled(name)) step.dependOn(&b.addFail(b.fmt("the USB image needs CONFIG_{s}=y", .{name})).step);
         }
@@ -1377,9 +1326,6 @@ const Kernel = struct {
                 .optimize = .fast,
             }),
         });
-        // nomodeset keeps the firmware's display mode: GPU drivers would replace
-        // it, but cannot work without firmware files. earlycon shows messages
-        // before the framebuffer console starts.
         const cmdline = b.addWriteFiles().add("cmdline.txt", b.fmt("console=tty0 earlycon=efifb nomodeset {s}\n", .{append}));
 
         const run = b.addRunArtifact(usbimage);

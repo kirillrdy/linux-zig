@@ -1,10 +1,3 @@
-//! A small evaluator for the subset of GNU make that Kbuild relies on.
-//!
-//! It reads makefiles, evaluates variables, conditionals, functions and
-//! target-specific variables, and records (but never runs) rules. `build.zig`
-//! uses it to ask the kernel's own makefiles which objects exist and which
-//! flags each one is compiled with, and then turns the answers into build steps.
-
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -27,7 +20,6 @@ pub const TargetVar = struct {
     name: []const u8,
     op: Op,
     value: []const u8,
-    /// Private variables are not inherited by prerequisites.
     private: bool,
 };
 
@@ -38,11 +30,9 @@ pub const Rule = struct {
 
 const Vars = std.array_hash_map.String(Var);
 
-/// Files and directories are shared by every evaluator in one configure run.
 pub const Shared = struct {
     gpa: Allocator,
     io: Io,
-    /// Every file or directory consulted, so the configuration can be cached.
     files: std.array_hash_map.String(?[]const []const u8) = .empty,
     dirs: std.array_hash_map.String(?[]const []const u8) = .empty,
     shell_cache: std.array_hash_map.String([]const u8) = .empty,
@@ -76,7 +66,6 @@ pub const Shared = struct {
         return out.items;
     }
 
-    /// Whether `path` exists, answered from cached directory listings.
     pub fn exists(s: *Shared, path: []const u8) bool {
         var p = path;
         while (p.len > 1 and p[p.len - 1] == '/') p = p[0 .. p.len - 1];
@@ -99,30 +88,24 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 pub const Make = struct {
     arena: Allocator,
     shared: *Shared,
-    /// Working directory of `$(shell)` and base of relative paths.
     objtree: []const u8,
     vars: Vars = .empty,
-    /// Automatic and target-specific variables of the target being queried.
-    overlay: ?*Vars = null,
+    overlay: ?Vars = null,
     target_vars: std.ArrayList(TargetVar) = .empty,
     rules: std.ArrayList(Rule) = .empty,
     makefile_list: List = .empty,
-    /// Arguments of the `$(call)` being expanded.
     call_args: []const []const u8 = &.{},
 
     pub fn init(arena: Allocator, shared: *Shared, objtree: []const u8) Make {
         return .{ .arena = arena, .shared = shared, .objtree = objtree };
     }
 
-    /// The evaluator for a recursive make: only exported variables survive.
-    pub fn submake(m: *Make, arena: Allocator) Make {
-        var child: Make = .init(arena, m.shared, m.objtree);
+    pub fn submake(m: *Make) Make {
+        var child: Make = .init(m.arena, m.shared, m.objtree);
         for (m.vars.keys(), m.vars.values()) |name, v| {
             if (!v.exported and v.origin != .command_line) continue;
-            const value = if (v.recursive) m.expand(v.value) else v.value;
-            // Values pass through the environment, where `$` is not escaped.
-            child.vars.put(arena, name, .{
-                .value = arena.dupe(u8, value) catch @panic("OOM"),
+            child.vars.put(m.arena, name, .{
+                .value = if (v.recursive) m.expand(v.value) else v.value,
                 .recursive = true,
                 .origin = if (v.origin == .command_line) .command_line else .environment,
                 .exported = true,
@@ -131,15 +114,9 @@ pub const Make = struct {
         return child;
     }
 
-    fn dupe(m: *Make, s: []const u8) []const u8 {
-        return m.arena.dupe(u8, s) catch @panic("OOM");
-    }
-
-    // ---------------------------------------------------------------- variables
-
     pub fn set(m: *Make, name: []const u8, value: []const u8, origin: Var.Origin) void {
-        m.vars.put(m.arena, m.dupe(name), .{
-            .value = m.dupe(value),
+        m.vars.put(m.arena, name, .{
+            .value = value,
             .recursive = false,
             .origin = origin,
         }) catch @panic("OOM");
@@ -153,7 +130,6 @@ pub const Make = struct {
         return null;
     }
 
-    /// The expanded value of a variable; empty when undefined.
     pub fn get(m: *Make, name: []const u8) []const u8 {
         const v = m.lookup(name) orelse return "";
         return if (v.recursive) m.expand(v.value) else v.value;
@@ -191,23 +167,18 @@ pub const Make = struct {
                 new.value = value;
             },
         }
-        new.value = m.dupe(new.value);
-        table.put(m.arena, m.dupe(name), new) catch @panic("OOM");
+        table.put(m.arena, name, new) catch @panic("OOM");
     }
 
     fn setExported(m: *Make, name: []const u8, exported: bool) void {
-        const gop = m.vars.getOrPut(m.arena, m.dupe(name)) catch @panic("OOM");
+        const gop = m.vars.getOrPut(m.arena, name) catch @panic("OOM");
         if (!gop.found_existing) gop.value_ptr.* = .{ .value = "", .recursive = false };
         gop.value_ptr.exported = exported;
     }
 
-    /// Prepares automatic and target-specific variables for expanding flags of
-    /// `target`. `inherit` lists targets that pull this one in as a prerequisite
-    /// and so pass on their non-private variables.
     pub fn enterTarget(m: *Make, target: []const u8, stem: []const u8, first: []const u8, inherit: []const []const u8) void {
-        const table = m.arena.create(Vars) catch @panic("OOM");
-        table.* = .empty;
-        m.overlay = table;
+        m.overlay = .empty;
+        const table = &m.overlay.?;
         const auto = [_][2][]const u8{
             .{ "@", target },
             .{ "*", stem },
@@ -238,8 +209,6 @@ pub const Make = struct {
     pub fn leaveTarget(m: *Make) void {
         m.overlay = null;
     }
-
-    // ---------------------------------------------------------------- parsing
 
     const Cond = struct { active: bool, taken: bool, parent: bool };
 
@@ -333,7 +302,6 @@ pub const Make = struct {
                 continue;
             }
             if (!active) {
-                // Track rule context so inactive recipes are not misparsed.
                 if (line[0] != '\t') in_rule = findAssignment(t) == null and topLevelIndex(t, ':') != null;
                 continue;
             }
@@ -391,7 +359,6 @@ pub const Make = struct {
                 for (split(m.arena, targets)) |target| m.target_vars.append(m.arena, .{
                     .target = target,
                     .name = m.expand(a.name),
-                    // Already expanded: `$` must not be expanded again.
                     .op = a.op,
                     .value = if (simple) escapeDollars(m.arena, value) else value,
                     .private = private,
@@ -408,7 +375,6 @@ pub const Make = struct {
             return;
         }
 
-        // A bare function call such as $(warning ...) or $(foreach ... $(eval ...)).
         const text = m.expand(t);
         if (mem.trim(u8, text, " \t\n").len != 0) m.parseText(text);
     }
@@ -440,7 +406,6 @@ pub const Make = struct {
         return mem.eql(u8, a, b) == mem.eql(u8, word, "ifeq");
     }
 
-    /// Joins continuation lines and strips the comment.
     fn joinLine(m: *Make, lines: []const []const u8, i: *usize) []const u8 {
         var line = lines[i.*];
         i.* += 1;
@@ -478,8 +443,6 @@ pub const Make = struct {
         }
         return out.items;
     }
-
-    // ---------------------------------------------------------------- expansion
 
     pub fn expand(m: *Make, text: []const u8) []const u8 {
         if (mem.indexOfScalar(u8, text, '$') == null) return text;
@@ -528,7 +491,6 @@ pub const Make = struct {
             m.function(out, f, mem.trimStart(u8, body[name_end..], " \t"));
             return;
         };
-        // $(var:a=b)
         if (topLevelIndex(body, ':')) |colon| {
             const spec = body[colon + 1 ..];
             if (topLevelIndex(spec, '=')) |eq| {
@@ -741,7 +703,7 @@ pub const Make = struct {
                 } else if (which == 4 and raw.len == 4) m.expandInto(out, raw[3]);
             },
             .foreach => {
-                const name = m.dupe(mem.trim(u8, arg(m, raw, 0), " \t"));
+                const name = mem.trim(u8, arg(m, raw, 0), " \t");
                 const list = split(a, arg(m, raw, 1));
                 const saved = m.vars.get(name);
                 for (list, 0..) |w, i| {
@@ -830,7 +792,6 @@ pub const Make = struct {
     }
 
     pub fn shell(m: *Make, command: []const u8) []const u8 {
-        // Output directories are the build system's business.
         const text_in = mem.trim(u8, command, " \t");
         if (mem.startsWith(u8, text_in, "mkdir -p ") and mem.indexOfScalar(u8, text_in, ';') == null) return "";
         const gop = m.shared.shell_cache.getOrPut(m.shared.gpa, command) catch @panic("OOM");
@@ -849,8 +810,6 @@ pub const Make = struct {
     }
 };
 
-// -------------------------------------------------------------------- helpers
-
 pub fn split(arena: Allocator, text: []const u8) [][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var it = mem.tokenizeAny(u8, text, " \t\n\r");
@@ -858,8 +817,6 @@ pub fn split(arena: Allocator, text: []const u8) [][]const u8 {
     return out.items;
 }
 
-/// Splits a command line into arguments the way a shell would, handling quotes
-/// and backslashes but no expansions.
 pub fn shellSplit(arena: Allocator, text: []const u8) [][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var word: List = .empty;
@@ -915,7 +872,6 @@ fn parseNum(text: []const u8) i64 {
     return std.fmt.parseInt(i64, mem.trim(u8, text, " \t"), 10) catch 0;
 }
 
-/// Matches a make `%` pattern and returns the stem.
 pub fn matchPattern(pattern: []const u8, word: []const u8) ?[]const u8 {
     const p = mem.indexOfScalar(u8, pattern, '%') orelse
         return if (mem.eql(u8, pattern, word)) "" else null;
@@ -961,7 +917,6 @@ fn isConditional(word: []const u8) bool {
     return false;
 }
 
-/// Index of the bracket matching the one at `open`, or `text.len`.
 fn matchParen(text: []const u8, open: usize) usize {
     const o = text[open];
     const c: u8 = if (o == '(') ')' else '}';
@@ -999,7 +954,6 @@ fn topLevelIndex(text: []const u8, needle: u8) ?usize {
 
 const Assignment = struct { name: []const u8, op: Op, value: []const u8 };
 
-/// Recognises `name OP value`. Returns null when a rule colon comes first.
 fn findAssignment(text: []const u8) ?Assignment {
     var i: usize = 0;
     while (i < text.len) : (i += 1) {

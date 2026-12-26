@@ -1,9 +1,3 @@
-//! Builds a static desktop-zig compositor and shell for the initrd.
-//!
-//! All protocol bindings, keysym tables and Vulkan headers are generated from
-//! pinned dependencies, and tools/softvk.zig supplies a static Vulkan 1.3
-//! software rasterizer so the binary needs no shared libraries or GPU driver.
-
 const std = @import("std");
 const Build = std.Build;
 const LazyPath = Build.LazyPath;

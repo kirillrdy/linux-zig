@@ -1,28 +1,18 @@
-//! Builds a static qemu-system-x86_64 with KVM and TCG.
-//!
-//! QEMU describes its build in Meson and generates code with Python. For one
-//! configuration, sources.zon lists what the former compiles, and generate/ does
-//! what the latter does. See regenerate.sh.
-
 const std = @import("std");
 const Build = std.Build;
 
 const Group = struct {
     flags: enum { common, system, target },
-    /// Whether the files are made by generate/ instead of the QEMU source.
     generated: bool,
     files: []const []const u8,
 };
 
 const sources: struct {
-    /// Linked into the executable, in this order.
     exe: []const Group,
-    /// Linked where needed: many are stubs for features that may be present.
     util: []const Group,
     glib: []const []const u8,
 } = @import("sources.zon");
 
-/// Firmware and option ROMs for x86, from QEMU's pc-bios directory.
 const firmware = [_][]const u8{
     "bios-256k.bin",             "bios.bin",           "bios-microvm.bin",   "qboot.rom",
     "vgabios.bin",               "vgabios-stdvga.bin", "vgabios-cirrus.bin", "vgabios-vmware.bin",
@@ -34,7 +24,6 @@ const firmware = [_][]const u8{
 };
 
 pub fn build(b: *Build) void {
-    // The generated configuration is for this target. QEMU needs cmpxchg16b.
     const target = b.resolveTargetQuery(.{
         .cpu_arch = .x86_64,
         .cpu_model = .baseline,
@@ -42,7 +31,6 @@ pub fn build(b: *Build) void {
         .os_tag = .linux,
         .abi = .musl,
     });
-    // Not `fast`: that defines NDEBUG, and QEMU refuses to build without assert.
     const module_options: Build.Module.CreateOptions = .{
         .target = target,
         .optimize = .safe,
@@ -72,13 +60,10 @@ pub fn build(b: *Build) void {
     addQemuSources(b, util, generated, sources.util);
     const main = b.createModule(module_options);
     addQemuSources(b, main, generated, sources.exe);
-    // The linker must see all of these before the library, or it would take
-    // stubs from there. So they become one object that is listed first.
     const exe = b.addExecutable(.{ .name = "qemu-system-x86_64", .linkage = .static, .root_module = b.createModule(module_options) });
     exe.root_module.addObject(b.addObject(.{ .name = "qemu-main", .root_module = main }));
     exe.root_module.linkLibrary(b.addLibrary(.{ .name = "qemuutil", .linkage = .static, .root_module = util }));
 
-    // <asm/...> of QEMU's own copy of the kernel headers.
     const headers = b.addWriteFiles();
     _ = headers.addCopyDirectory(qemu.path("linux-headers/asm-x86"), "asm", .{});
     for ([_]*Build.Module{ util, main }) |m| {
@@ -95,7 +80,6 @@ pub fn build(b: *Build) void {
     exe.root_module.linkLibrary(zlib);
     b.installArtifact(exe);
 
-    // QEMU looks for this next to the directory it was started from.
     for (firmware) |name| b.getInstallStep().dependOn(&b.addInstallFile(
         qemu.path(b.pathJoin(&.{ "pc-bios", name })),
         b.pathJoin(&.{ "share/qemu", name }),
@@ -126,7 +110,6 @@ fn addQemuSources(b: *Build, module: *Build.Module, generated: Build.LazyPath, g
         "-pthread",                               "-ftrivial-auto-var-init=zero", "-fzero-call-used-regs=used-gpr",
         b.fmt("-ffile-prefix-map={s}/=", .{src}),
     }) catch @panic("OOM");
-    // Quoted includes only, since QEMU has headers named like libc's.
     for ([_][2][]const u8{
         .{ src, "" },
         .{ src, "include" },
@@ -213,14 +196,14 @@ fn buildSlirp(b: *Build, glib: *Build.Step.Compile, options: Build.Module.Create
     m.addCSourceFiles(.{
         .root = source.path("src"),
         .files = &.{
-            "arp_table.c", "bootp.c",      "cksum.c",      "dhcpv6.c",
-            "dnssearch.c", "if.c",         "ip6_icmp.c",   "ip6_input.c",
+            "arp_table.c",  "bootp.c",     "cksum.c",      "dhcpv6.c",
+            "dnssearch.c",  "if.c",        "ip6_icmp.c",   "ip6_input.c",
             "ip6_output.c", "ip_icmp.c",   "ip_input.c",   "ip_output.c",
-            "mbuf.c",      "misc.c",       "ncsi.c",       "ndp_table.c",
-            "sbuf.c",      "slirp.c",      "socket.c",     "state.c",
-            "stream.c",    "tcp_input.c",  "tcp_output.c", "tcp_subr.c",
-            "tcp_timer.c", "tftp.c",       "udp.c",        "udp6.c",
-            "util.c",      "version.c",    "vmstate.c",
+            "mbuf.c",       "misc.c",      "ncsi.c",       "ndp_table.c",
+            "sbuf.c",       "slirp.c",     "socket.c",     "state.c",
+            "stream.c",     "tcp_input.c", "tcp_output.c", "tcp_subr.c",
+            "tcp_timer.c",  "tftp.c",      "udp.c",        "udp6.c",
+            "util.c",       "version.c",   "vmstate.c",
         },
         .flags = &.{ "-std=gnu99", "-w", "-DG_LOG_DOMAIN=\"Slirp\"", "-DBUILDING_LIBSLIRP" },
     });
@@ -271,17 +254,17 @@ fn buildPixman(b: *Build, options: Build.Module.CreateOptions) *Build.Step.Compi
     m.addCSourceFiles(.{
         .root = source.path("pixman"),
         .files = &.{
-            "pixman.c",                  "pixman-access.c",           "pixman-access-accessors.c",
-            "pixman-arm.c",              "pixman-bits-image.c",       "pixman-combine32.c",
-            "pixman-combine-float.c",    "pixman-conical-gradient.c", "pixman-edge.c",
-            "pixman-edge-accessors.c",   "pixman-fast-path.c",        "pixman-filter.c",
-            "pixman-glyph.c",            "pixman-general.c",          "pixman-gradient-walker.c",
-            "pixman-image.c",            "pixman-implementation.c",   "pixman-linear-gradient.c",
-            "pixman-matrix.c",           "pixman-mips.c",             "pixman-noop.c",
-            "pixman-ppc.c",              "pixman-radial-gradient.c",  "pixman-region16.c",
-            "pixman-region32.c",         "pixman-region64f.c",        "pixman-riscv.c",
-            "pixman-solid-fill.c",       "pixman-timer.c",            "pixman-trap.c",
-            "pixman-utils.c",            "pixman-x86.c",
+            "pixman.c",                "pixman-access.c",           "pixman-access-accessors.c",
+            "pixman-arm.c",            "pixman-bits-image.c",       "pixman-combine32.c",
+            "pixman-combine-float.c",  "pixman-conical-gradient.c", "pixman-edge.c",
+            "pixman-edge-accessors.c", "pixman-fast-path.c",        "pixman-filter.c",
+            "pixman-glyph.c",          "pixman-general.c",          "pixman-gradient-walker.c",
+            "pixman-image.c",          "pixman-implementation.c",   "pixman-linear-gradient.c",
+            "pixman-matrix.c",         "pixman-mips.c",             "pixman-noop.c",
+            "pixman-ppc.c",            "pixman-radial-gradient.c",  "pixman-region16.c",
+            "pixman-region32.c",       "pixman-region64f.c",        "pixman-riscv.c",
+            "pixman-solid-fill.c",     "pixman-timer.c",            "pixman-trap.c",
+            "pixman-utils.c",          "pixman-x86.c",
         },
         .flags = &.{ "-std=gnu11", "-w", "-DHAVE_CONFIG_H", "-DPIXMAN_NO_TLS=0" },
     });

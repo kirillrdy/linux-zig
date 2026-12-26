@@ -1,8 +1,3 @@
-//! The first user process of `zig build run`: a very small shell.
-//!
-//! It is PID 1, and the kernel panics if that ever exits. So each command runs
-//! in a child process, where Ctrl-C and crashes are harmless.
-
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
@@ -15,7 +10,6 @@ const Command = struct {
     name: []const u8,
     usage: []const u8,
     run: *const fn (Args) void,
-    /// Runs in the shell itself, because it changes the shell's state.
     in_shell: bool = false,
 };
 
@@ -84,7 +78,6 @@ fn runInit() noreturn {
     _ = linux.chown("/run/user/1000", user_uid, user_gid);
 
     openTerminal();
-    // Only warnings and worse may interrupt the prompt; dmesg has the rest.
     const level = linux.open("/proc/sys/kernel/printk", .{ .ACCMODE = .WRONLY }, 0);
     if (linux.errno(level) == .SUCCESS) {
         _ = linux.write(@intCast(level), "5", 1);
@@ -169,7 +162,6 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (linux.getpid() == 1) runInit();
     if (init.environ.block.slice.len > 0) child_env = init.environ.block.slice.ptr;
 
-    // `init --exec cmd [args...]` runs a single command (used by /bin/sudo).
     var arg_it = init.args.iterate();
     _ = arg_it.skip();
     if (arg_it.next()) |first| {
@@ -195,7 +187,6 @@ pub fn main(init: std.process.Init.Minimal) void {
     var terminal: linux.termios = undefined;
     const has_terminal = linux.errno(linux.tcgetattr(0, &terminal)) == .SUCCESS;
     while (true) {
-        // A command may have been interrupted while it had echo turned off.
         if (has_terminal) _ = linux.tcsetattr(0, .NOW, &terminal);
         var dir: [4096]u8 = undefined;
         if (uid == 0) print("{s} # ", .{cwd(&dir)}) else print("user {s} $ ", .{cwd(&dir)});
@@ -213,8 +204,6 @@ pub fn main(init: std.process.Init.Minimal) void {
     }
 }
 
-/// /dev/console cannot be a controlling terminal, and without one Ctrl-C does
-/// nothing. So use the device behind it.
 fn openTerminal() void {
     _ = linux.setsid();
     var buf: [256]u8 = undefined;
@@ -236,12 +225,10 @@ fn runCommand(args: Args) void {
     if (command) |c| c.run(args[1..]) else program(args);
 }
 
-/// Runs one line. The last byte of `line` is spare room for a terminator.
 fn execute(line: []u8) void {
     var words: [max_args][:0]const u8 = undefined;
     var args = split(line, &words) orelse return;
 
-    // `command > file` and `command >> file`
     var target: ?[:0]const u8 = null;
     var append = false;
     if (args.len >= 2) {
@@ -276,7 +263,6 @@ fn execute(line: []u8) void {
         linux.exit_group(0);
     }
 
-    // Orphans end up as children of PID 1, so reap those as well.
     while (true) {
         var status: i32 = 0;
         const done = linux.waitpid(-1, &status, 0);
@@ -292,7 +278,6 @@ fn execute(line: []u8) void {
     }
 }
 
-/// Splits a line into words in place. Quotes group; there are no escapes.
 fn split(line: []u8, words: *[max_args][:0]const u8) ?Args {
     var count: usize = 0;
     var i: usize = 0;
@@ -333,7 +318,6 @@ fn split(line: []u8, words: *[max_args][:0]const u8) ?Args {
     }
 }
 
-/// Executes a program that someone added to the initrd.
 pub fn program(args: Args) void {
     var argv: [max_args + 1]?[*:0]const u8 = @splat(null);
     for (args, argv[0..args.len]) |a, *p| p.* = a.ptr;
@@ -346,8 +330,6 @@ pub fn program(args: Args) void {
     }
     print("{s}: not found; try 'help'\n", .{args[0]});
 }
-
-// ---------------------------------------------------------------- commands
 
 fn help(_: Args) void {
     for (commands) |c| print("  {s: <10}{s}\n", .{ c.name, c.usage });
@@ -387,7 +369,6 @@ pub const Entries = struct {
             it.at = 0;
             it.len = n;
         }
-        // u64 inode, u64 offset, u16 record length, u8 type, name
         const entry = it.buf[it.at..it.len];
         it.at += mem.readInt(u16, entry[16..18], .little);
         return .{ .name = mem.sliceTo(entry[19..], 0), .type = entry[18] };
@@ -526,10 +507,9 @@ fn dmesg(_: Args) void {
         const n = linux.read(@intCast(fd), &buf, buf.len);
         switch (linux.errno(n)) {
             .SUCCESS => {},
-            .PIPE => continue, // Overwritten while reading.
-            else => return, // AGAIN: that was the last one.
+            .PIPE => continue,
+            else => return,
         }
-        // priority,sequence,microseconds,flags;text\n KEY=value...
         const record = buf[0..n];
         const text = record[(mem.indexOfScalar(u8, record, ';') orelse continue) + 1 ..];
         var fields = mem.splitScalar(u8, record, ',');
@@ -550,9 +530,6 @@ fn powerOff(_: Args) void {
     _ = ok("poweroff", linux.reboot(.MAGIC1, .MAGIC2, .POWER_OFF, null));
 }
 
-// ----------------------------------------------------------------- helpers
-
-/// Reports a failed system call.
 pub fn ok(what: []const u8, result: usize) bool {
     const err = linux.errno(result);
     if (err != .SUCCESS) print("{s}: {t}\n", .{ what, err });

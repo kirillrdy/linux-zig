@@ -1,6 +1,3 @@
-//! Networking for the shell in init.zig: joining a Wi-Fi network through
-//! wpa_supplicant, a DHCP client, and ping.
-
 const std = @import("std");
 const shell = @import("init.zig");
 const linux = std.os.linux;
@@ -14,8 +11,6 @@ const Name = [linux.IFNAMESIZE]u8;
 
 const control_dir = "/tmp/wpa";
 const lease_pid = "/tmp/dhcp.pid";
-
-// ------------------------------------------------------------------- commands
 
 pub fn wifi(args: Args) void {
     const name = findInterface(true) orelse return print("no Wi-Fi device; `dmesg` may say why\n", .{});
@@ -39,14 +34,12 @@ pub fn dhcp(args: Args) void {
     acquireLease(name, false);
 }
 
-/// Brings up loopback and starts background DHCP on the first wired interface.
 pub fn autoStart() void {
     _ = setUp("lo");
     const name = findInterface(false) orelse return;
     const pid = linux.fork();
     if (linux.errno(pid) != .SUCCESS or pid != 0) return;
     _ = linux.setsid();
-    // Silence errors so boot output stays clean when no cable/DHCP is present.
     const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
     if (linux.errno(devnull) == .SUCCESS) {
         for (0..3) |i| _ = linux.dup2(@intCast(devnull), @intCast(i));
@@ -91,7 +84,6 @@ fn acquireLease(name: []const u8, in_background: bool) void {
     }
 }
 
-/// Lists network interfaces.
 pub fn net(_: Args) void {
     const fd = socket(linux.AF.INET, linux.SOCK.DGRAM, 0) orelse return;
     var it: shell.Entries = .{ .fd = shell.openRead("/sys/class/net") orelse return };
@@ -120,7 +112,6 @@ pub fn ping(args: Args) void {
     const id = random(u16);
     for (0..4) |sequence| {
         if (sequence > 0) sleep(1000);
-        // Echo request: type, code, checksum, id, sequence number
         var packet: [40]u8 = @splat(0x55);
         packet[0..4].* = .{ 8, 0, 0, 0 };
         mem.writeInt(u16, packet[4..6], id, .big);
@@ -144,10 +135,6 @@ pub fn ping(args: Args) void {
     }
 }
 
-// --------------------------------------------------------------- wpa_supplicant
-
-/// wpa_supplicant's control interface: a datagram socket that takes text
-/// commands and, after ATTACH, also sends events, which start with "<level>".
 const Control = struct {
     fd: i32,
 
@@ -206,7 +193,6 @@ const Control = struct {
         return false;
     }
 
-    /// Waits for one of these events and returns its index.
     fn wait(c: Control, events: []const []const u8, milliseconds: i64) ?usize {
         const end = now() + milliseconds;
         var buf: [4096]u8 = undefined;
@@ -219,24 +205,21 @@ const Control = struct {
 
 fn scan(control: Control) void {
     var buf: [16384]u8 = undefined;
-    // FAIL-BUSY means that a scan is running, which is as good.
     _ = control.command("SCAN", &buf);
     if (control.wait(&.{ "CTRL-EVENT-SCAN-RESULTS", "CTRL-EVENT-SCAN-FAILED" }, 15000) != 0)
         print("the scan failed; these may be old results\n", .{});
     var seen: [64][]const u8 = undefined;
     var count: usize = 0;
     var lines = mem.splitScalar(u8, control.command("SCAN_RESULTS", &buf), '\n');
-    _ = lines.next(); // Column names
+    _ = lines.next();
     print("SIGNAL  MHZ   SECURITY    NAME\n", .{});
     while (lines.next()) |line| {
-        // bssid, frequency, signal level, flags, ssid
         var fields = mem.splitScalar(u8, line, '\t');
         _ = fields.next();
         const frequency = fields.next() orelse continue;
         const signal = fields.next() orelse continue;
         const flags = fields.next() orelse continue;
         const ssid = fields.rest();
-        // Strongest first, so later ones with the same name are weaker.
         if (ssid.len == 0 or count == seen.len) continue;
         for (seen[0..count]) |s| {
             if (mem.eql(u8, s, ssid)) break;
@@ -270,7 +253,6 @@ fn join(control: Control, ssid: []const u8, password: []const u8) bool {
     const id = control.command("ADD_NETWORK", &buf);
     _ = std.fmt.parseInt(u32, id, 10) catch return false;
     if (!control.run("SET_NETWORK {s} ssid {x}", .{ id, ssid })) return false;
-    // Also find networks that hide their name.
     if (!control.run("SET_NETWORK {s} scan_ssid 1", .{id})) return false;
     if (password.len == 0) {
         if (!control.run("SET_NETWORK {s} key_mgmt NONE", .{id})) return false;
@@ -321,7 +303,6 @@ fn setUp(name: []const u8) bool {
 
 fn readPassword(buf: []u8) []const u8 {
     print("password (empty for an open network): ", .{});
-    // The shell restores this before its next prompt.
     var terminal: linux.termios = undefined;
     if (linux.errno(linux.tcgetattr(0, &terminal)) == .SUCCESS) {
         terminal.lflag.ECHO = false;
@@ -331,8 +312,6 @@ fn readPassword(buf: []u8) []const u8 {
     print("\n", .{});
     return if (linux.errno(n) == .SUCCESS) mem.trimEnd(u8, buf[0..n], "\n") else "";
 }
-
-// ------------------------------------------------------------------------ DHCP
 
 const Lease = struct {
     address: Ip,
@@ -360,14 +339,12 @@ const Dhcp = struct {
         const on: [4]u8 = @bitCast(@as(i32, 1));
         _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.REUSEADDR, &on, on.len);
         if (!ok("broadcast", linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.BROADCAST, &on, on.len))) return null;
-        // Without an address or routes, only this selects the interface.
         if (!ok(interface, linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.BINDTODEVICE, &d.name, d.name.len))) return null;
         const local = inetAddress(.{ 0, 0, 0, 0 }, 68);
         if (!ok("DHCP port", linux.bind(fd, @ptrCast(&local), @sizeOf(linux.sockaddr.in)))) return null;
         return d;
     }
 
-    /// Gets a new lease.
     fn discover(d: *Dhcp) ?Lease {
         d.transaction = random(u32);
         if (!d.send(.discover, null, null)) return null;
@@ -384,9 +361,9 @@ const Dhcp = struct {
 
     fn send(d: *Dhcp, kind: Kind, offer: ?Lease, current: ?Ip) bool {
         var p: [300]u8 = @splat(0);
-        p[0..4].* = .{ 1, 1, 6, 0 }; // request, Ethernet, address length, hops
+        p[0..4].* = .{ 1, 1, 6, 0 };
         mem.writeInt(u32, p[4..8], d.transaction, .big);
-        p[10] = 0x80; // Broadcast the answer, as there is no address yet.
+        p[10] = 0x80;
         if (current) |address| p[12..16].* = address;
         p[28..34].* = d.mac;
         p[236..240].* = cookie;
@@ -404,7 +381,7 @@ const Dhcp = struct {
             add(&p, &at, 50, &o.address);
             add(&p, &at, 54, &o.server);
         }
-        add(&p, &at, 55, &.{ 1, 3, 6, 51, 54 }); // the options that `reply` reads
+        add(&p, &at, 55, &.{ 1, 3, 6, 51, 54 });
         p[at] = 255;
         return sendTo(d.fd, &p, .{ 255, 255, 255, 255 }, 67);
     }
@@ -465,13 +442,12 @@ const Dhcp = struct {
     }
 };
 
-/// struct rtentry
 const Route = extern struct {
     pad1: usize = 0,
     destination: linux.sockaddr,
     gateway: linux.sockaddr,
     mask: linux.sockaddr,
-    flags: u16 = 1 | 2, // up, gateway
+    flags: u16 = 1 | 2,
     pad2: i16 = 0,
     pad3: usize = 0,
     pad4: usize = 0,
@@ -489,8 +465,6 @@ fn stopLeaseKeeper() void {
     _ = linux.unlink(lease_pid);
 }
 
-// ------------------------------------------------------------------------- DNS
-
 fn resolve(host: []const u8) ?Ip {
     var file: [128]u8 = undefined;
     const config = shell.readFile("/etc/resolv.conf", &file);
@@ -498,7 +472,6 @@ fn resolve(host: []const u8) ?Ip {
     const server = parseIp(mem.trimEnd(u8, config["nameserver ".len..], "\n")) orelse return null;
     const fd = socket(linux.AF.INET, linux.SOCK.DGRAM, 0) orelse return null;
 
-    // id, flags (recursion desired), one question
     var query: [300]u8 = @splat(0);
     const id = random(u16);
     mem.writeInt(u16, query[0..2], id, .big);
@@ -513,7 +486,7 @@ fn resolve(host: []const u8) ?Ip {
         @memcpy(query[at + 1 ..][0..label.len], label);
         at += 1 + label.len;
     }
-    query[at..][0..5].* = .{ 0, 0, 1, 0, 1 }; // end of name, type A, class IN
+    query[at..][0..5].* = .{ 0, 0, 1, 0, 1 };
     at += 5;
 
     for (0..3) |_| {
@@ -522,7 +495,6 @@ fn resolve(host: []const u8) ?Ip {
         var buf: [1500]u8 = undefined;
         while (receive(fd, &buf, end)) |answer| {
             if (answer.len < at or mem.readInt(u16, answer[0..2], .big) != id) continue;
-            // The answers follow a copy of the question.
             var i = at;
             while (skipName(answer, i)) |record| {
                 if (record + 10 > answer.len) break;
@@ -538,7 +510,6 @@ fn resolve(host: []const u8) ?Ip {
     return null;
 }
 
-/// Returns the position after a name, which can end with a pointer elsewhere.
 fn skipName(packet: []const u8, start: usize) ?usize {
     var i = start;
     while (i < packet.len) {
@@ -548,8 +519,6 @@ fn skipName(packet: []const u8, start: usize) ?usize {
     }
     return null;
 }
-
-// --------------------------------------------------------------------- helpers
 
 fn socket(domain: u32, kind: u32, protocol: u32) ?i32 {
     const fd = linux.socket(domain, kind | linux.SOCK.CLOEXEC, protocol);
@@ -561,7 +530,6 @@ fn sendTo(fd: i32, data: []const u8, address: Ip, port: u16) bool {
     return ok("send", linux.sendto(fd, data.ptr, data.len, 0, @ptrCast(&to), @sizeOf(linux.sockaddr.in)));
 }
 
-/// Receives one datagram, or null after the time `end`.
 fn receive(fd: i32, buf: []u8, end: i64) ?[]u8 {
     while (true) {
         const left = end - now();
@@ -637,7 +605,6 @@ fn random(T: type) T {
     return @bitCast(value);
 }
 
-/// Milliseconds since boot
 fn now() i64 {
     var t: linux.timespec = undefined;
     _ = linux.clock_gettime(.BOOTTIME, &t);

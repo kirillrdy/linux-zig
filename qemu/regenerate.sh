@@ -1,13 +1,4 @@
 #!/bin/sh
-# Recreates sources.zon and generate/config.zon by building QEMU and glib the usual
-# way. Only needed after changing a version in build.zig.zon or an option below.
-# Also leaves the files that they generated in WORK_DIR/generated. Those that
-# generate/ makes, in .zig-cache/o/*/{qemu,glib}, should only differ in comments,
-# undefined names and order.
-#
-# usage: regenerate.sh QEMU_SOURCE GLIB_SOURCE WORK_DIR
-# needs: zig, python3 (with packaging), meson, ninja, pkg-config, make and
-# llvm-nm, llvm-strip, llvm-objcopy. glib's build downloads libffi and pcre2.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 qemu=$(cd "$1" && pwd)
@@ -21,7 +12,6 @@ wrap() {
 	printf '#!/bin/sh\nexec %s\n' "$2" > "$work/bin/$1"
 	chmod +x "$work/bin/$1"
 }
-# zig defines NDEBUG when optimizing, which QEMU refuses.
 wrap target-cc "zig cc -target $target \"\$@\" -UNDEBUG"
 wrap target-c++ "zig c++ -target $target \"\$@\" -UNDEBUG"
 wrap cc 'zig cc "$@"'

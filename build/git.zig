@@ -1,6 +1,3 @@
-//! Builds a static git 2.98.0 binary (musl + zlib) and pure-Zig HTTPS/HTTP
-//! remote helper (tools/git-remote-https.zig) for the initrd.
-
 const std = @import("std");
 const Build = std.Build;
 

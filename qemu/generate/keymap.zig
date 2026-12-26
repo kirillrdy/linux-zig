@@ -1,6 +1,3 @@
-//! keycodemapdb's tools/keymap-gen: tables from one kind of key code to another.
-//! In data/keymaps.csv, each line has all codes of one key.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -9,7 +6,6 @@ const fatal = common.fatal;
 
 const Map = enum { linux, atset1, atset2, atset3, qcode, qnum, sun, usb, win32, x11, osx, xorgkbd, xorgxquartz, xorgxwin };
 
-/// The ones of QEMU's ui/meson.build.
 const pairs = [_][2]Map{
     .{ .atset1, .linux },  .{ .linux, .qcode },       .{ .linux, .atset1 }, .{ .linux, .atset2 },
     .{ .linux, .atset3 },  .{ .qcode, .linux },       .{ .linux, .qnum },   .{ .linux, .sun },
@@ -22,9 +18,7 @@ const Names = std.AutoArrayHashMapUnmanaged(u32, []const u8);
 
 var from_linux: std.EnumArray(Map, Codes) = .initFill(.empty);
 var to_linux: std.EnumArray(Map, Codes) = .initFill(.empty);
-/// By Linux key code.
 var names: std.EnumArray(Map, Names) = .initFill(.empty);
-/// qcodes have only names. Several keys can have the same one, and the last wins.
 var qcode_to_linux: std.StringArrayHashMapUnmanaged(u32) = .empty;
 
 pub fn generate(csv_path: []const u8, out: []const u8) void {
@@ -46,7 +40,7 @@ fn addCode(map: Map, linux: u32, code: u32) void {
 
 fn load(csv: []const u8) void {
     var lines = mem.tokenizeAny(u8, csv, "\r\n");
-    _ = lines.next(); // Column titles
+    _ = lines.next();
     while (lines.next()) |line| {
         if (mem.indexOfScalar(u8, line, '"') != null) fatal("keymaps.csv: quotes are not supported", .{});
         var fields: [19][]const u8 = undefined;
@@ -57,7 +51,6 @@ fn load(csv: []const u8) void {
         addCode(.linux, linux, linux);
         for ([_]Map{ .osx, .atset1, .atset2, .atset3, .usb, .win32, .xorgxwin, .xorgkbd, .x11, .sun }, [_]usize{ 3, 4, 5, 6, 7, 9, 10, 11, 13, 17 }) |map, column| {
             const code = number(fields[column]) orelse continue;
-            // The columns have the codes without the offset of X11.
             addCode(map, linux, if (map == .xorgxwin or map == .xorgkbd) code + 8 else code);
         }
         for ([_]Map{ .linux, .osx, .win32, .x11, .qcode }, [_]usize{ 0, 2, 8, 12, 16 }) |map, column| {
@@ -66,10 +59,8 @@ fn load(csv: []const u8) void {
 
         if (from_linux.get(.osx).get(linux)) |code| addCode(.xorgxquartz, linux, code + 8);
         if (from_linux.get(.atset1).get(linux)) |code| {
-            // Codes after an 0xe0 byte have the high bit set instead.
             const qnum = if (code > 0x7f) 0x80 | (code & 0x7f) else code;
             addCode(.qnum, linux, qnum);
-            // Older versions of QEMU used this for Print too.
             if (qnum == 0x54) put(to_linux.getPtr(.qnum), 0xb7, linux);
         }
         if (names.get(.qcode).get(linux)) |name| put(&qcode_to_linux, constant(name), linux);
@@ -99,7 +90,7 @@ fn write(out: []const u8, checksum: []const u8, from: Map, to: Map) void {
     , .{ .name = name, .checksum = checksum, .from = @tagName(from), .to = @tagName(to) });
     if (from == .qcode) {
         text.print("const guint16 {s}[Q_KEY_CODE__MAX] = {{\n", .{name});
-        text.add("  [0 ... Q_KEY_CODE__MAX-1] = 0x0,\n"); // KEY_RESERVED
+        text.add("  [0 ... Q_KEY_CODE__MAX-1] = 0x0,\n");
         const keys = qcode_to_linux.keys();
         const sorted = common.arena.dupe([]const u8, keys) catch @panic("OOM");
         mem.sort([]const u8, sorted, {}, struct {
@@ -126,7 +117,6 @@ fn write(out: []const u8, checksum: []const u8, from: Map, to: Map) void {
 }
 
 fn writeEntry(text: *Text, from: Map, to: Map, index: []const u8, linux: u32) void {
-    // Codes that the target does not have become that of KEY_RESERVED, if any.
     const known = if (to == .qcode) names.get(.qcode).contains(linux) else from_linux.get(to).contains(linux);
     const source = if (known) linux else 0;
     const value = if (to == .qcode)

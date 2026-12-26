@@ -1,11 +1,3 @@
-"""Turns finished ninja builds of QEMU and glib into sources.zon and generate/config.zon.
-
-usage: extract.py QEMU_SOURCE QEMU_BUILD GLIB_SOURCE GLIB_BUILD OUTPUT GENERATED
-
-The files that the builds generated are copied to GENERATED, to compare those of
-generate/ with.
-"""
-
 import json
 import os
 import re
@@ -24,7 +16,6 @@ def ninja(build, *args):
 
 
 def compiles(build, source, target):
-    """Maps each object to (is generated, source path, arguments)."""
     result = {}
     for line in ninja(build, "commands", target):
         if " -c " not in line:
@@ -48,7 +39,6 @@ def inputs(build, target):
 
 
 def used(build, objects):
-    """Generated files that the compiler read for any of the objects."""
     files, keep = set(), False
     for line in ninja(build, "deps"):
         if line and not line.startswith(" "):
@@ -74,7 +64,6 @@ def profile(args):
 
 
 def groups(objects, commands):
-    """Splits objects into runs with the same flags, keeping the link order."""
     out = []
     for o in objects:
         is_generated, path, args = commands[o]
@@ -96,15 +85,13 @@ def write(f, name, items):
 
 
 def defines(path, skip="$^", strip=""):
-    """What a header defines, except for names that match skip."""
     with open(path) as f:
         lines = [line[len("#define "):].strip() for line in f if line.startswith("#define ")]
     return [re.sub(strip, "", line) for line in lines if not re.match(skip, line)]
 
 
 def write_config(f, lists):
-    f.write("// The configuration that QEMU's configure and glib's Meson files arrive at for a\n")
-    f.write("// static x86_64-linux-musl build without optional libraries. See config.zig.\n.{\n")
+    f.write(".{\n")
     for name, items in lists.items():
         f.write(f"    .{name} = .{{\n")
         for item in items:
@@ -127,7 +114,6 @@ copy(qemu_build, used(qemu_build, commands), "qemu")
 library = "glib/libglib-2.0.a"
 glib_commands = compiles(glib_build, glib, library)
 copy(glib_build, {f for f in used(glib_build, glib_commands) if not f.startswith("subprojects")}, "glib")
-# QEMU includes gmodule.h, though it calls nothing from it.
 copy(glib_build, {"gmodule/gmodule-visibility.h"}, "glib")
 config = os.path.join(generated, "glib", "config.h")
 with open(config) as f:
@@ -137,7 +123,6 @@ text = re.sub(r'(#define GLIB_LOCALSTATEDIR) .*', r'\1 "/var"', text)
 with open(config, "w") as f:
     f.write(text)
 
-# generate/ knows the versions.
 versions = r"(QEMU|PACKAGE)_VERSION|GLIB_(MAJOR|MINOR|MICRO)_VERSION|GLIB_(BINARY|INTERFACE)_AGE|PACKAGE_STRING"
 with open(os.path.join(output, "generate", "config.zon"), "w") as f:
     write_config(f, {
@@ -148,7 +133,7 @@ with open(os.path.join(output, "generate", "config.zon"), "w") as f:
     })
 
 with open(os.path.join(output, "sources.zon"), "w") as f:
-    f.write("// Written by extract.py.\n.{\n")
+    f.write(".{\n")
     write(f, "exe", groups(objects, commands))
     write(f, "util", groups(util, commands))
     f.write("    .glib = .{\n")

@@ -1,17 +1,8 @@
-//! Static Vulkan 1.3 software rasterizer for desktop-zig's compositor.
-//!
-//! Exports the C ABI symbols declared by <vulkan/vulkan_core.h> so desktop-zig
-//! links statically without libvulkan or Mesa. Exposes a CPU Vulkan 1.3 device
-//! that imports DRM dumb buffers via dma-buf mmap and executes the compositor's
-//! textured-quad pipeline directly in software.
-
 const std = @import("std");
 const linux = std.os.linux;
 const vk = @import("vulkan");
 
 const allocator = std.heap.smp_allocator;
-
-// ------------------------------------------------------------------ dma-buf sync
 
 const DmaBufSync = extern struct {
     flags: u64,
@@ -28,8 +19,6 @@ fn syncDmabuf(fd: i32, flags: u64) void {
     var s: DmaBufSync = .{ .flags = flags };
     _ = linux.ioctl(fd, DMA_BUF_IOCTL_SYNC, @intFromPtr(&s));
 }
-
-// ------------------------------------------------------------------ objects
 
 const MemoryObj = struct {
     ptr: ?[*]u8 = null,
@@ -118,8 +107,6 @@ const device_extensions = [_][*:0]const u8{
     "VK_EXT_queue_family_foreign",
 };
 
-// ------------------------------------------------------------------ helpers
-
 fn fromHandle(comptime T: type, handle: anytype) ?*T {
     const ptr = handle orelse return null;
     return @ptrCast(@alignCast(ptr));
@@ -201,7 +188,6 @@ fn executeDraw(
     const force_opaque = c.opaque_alpha > 0.5;
     const opacity = std.math.clamp(c.opacity, 0.0, 1.0);
 
-    // Map quad corner (px, py) in [0,1]^2 -> framebuffer pixels (fbx, fby).
     const mapCorner = struct {
         fn f(k: Constants, w: f32, h: f32, px: f32, py: f32) [2]f32 {
             const sx = (k.rect[0] + px * k.rect[2]) / k.viewport[0];
@@ -243,7 +229,6 @@ fn executeDraw(
     const src_w: i32 = @intCast(src_img.width);
     const src_h: i32 = @intCast(src_img.height);
 
-    // Fast path: 1:1 unrotated, unscaled, unit-UV, opacity == 1.0 (almost all UI surfaces).
     const is_axis_1to1 = !swap_rb and
         opacity >= 0.9999 and
         @abs(ay) < 1e-4 and @abs(bx) < 1e-4 and
@@ -298,7 +283,6 @@ fn executeDraw(
         return;
     }
 
-    // General affine quad path with bilinear sampling.
     const inv_det = 1.0 / det;
     const dpx_dx = by * inv_det;
     const dpx_dy = -bx * inv_det;
@@ -409,8 +393,6 @@ fn executeCommandBuffer(cb: *CommandBufferObj) void {
         }
     }
 }
-
-// ------------------------------------------------------------------ Vulkan C ABI
 
 export fn vkCreateInstance(_: ?*const vk.VkInstanceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pInstance: ?*vk.VkInstance) callconv(.c) vk.VkResult {
     if (pInstance) |out| out.* = @ptrFromInt(0x1007);
@@ -608,8 +590,6 @@ export fn vkGetDeviceProcAddr(_: vk.VkDevice, pName: ?[*:0]const u8) callconv(.c
     if (std.mem.eql(u8, name, "vkGetImageDrmFormatModifierPropertiesEXT")) return @ptrCast(&getImageDrmFormatModifierPropertiesEXT);
     return null;
 }
-
-// ------------------------------------------------------------------ resources
 
 export fn vkCreateBuffer(_: vk.VkDevice, pCreateInfo: ?*const vk.VkBufferCreateInfo, _: ?*const vk.VkAllocationCallbacks, pBuffer: ?*vk.VkBuffer) callconv(.c) vk.VkResult {
     const info = pCreateInfo orelse return vk.VK_ERROR_INITIALIZATION_FAILED;
@@ -862,8 +842,6 @@ export fn vkCreateGraphicsPipelines(_: vk.VkDevice, _: vk.VkPipelineCache, creat
 export fn vkDestroyPipeline(_: vk.VkDevice, pipeline: vk.VkPipeline, _: ?*const vk.VkAllocationCallbacks) callconv(.c) void {
     if (fromHandle(PipelineObj, pipeline)) |p| allocator.destroy(p);
 }
-
-// ------------------------------------------------------------------ sync & commands
 
 export fn vkCreateFence(_: vk.VkDevice, _: ?*const vk.VkFenceCreateInfo, _: ?*const vk.VkAllocationCallbacks, pFence: ?*vk.VkFence) callconv(.c) vk.VkResult {
     if (pFence) |out| out.* = @ptrFromInt(0x100b);

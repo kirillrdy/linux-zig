@@ -1,11 +1,3 @@
-//! Minimal D-Bus broker and built-in org.freedesktop.login1 responder for
-//! running desktop-zig in the minimal initrd without systemd or dbus-daemon.
-//!
-//! Listens on both /run/dbus/system_bus_socket (with built-in login1) and
-//! /tmp/desktop-session.sock, handles SASL EXTERNAL + UNIX FD negotiation,
-//! routes calls/replies/signals between clients, and opens DRM/evdev device
-//! nodes for login1.Session.TakeDevice.
-
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
@@ -189,7 +181,7 @@ const Broker = struct {
             if (!client.saw_nul) {
                 if (client.in_buf.items.len == 0) return true;
                 if (client.in_buf.items[0] == 0) {
-                    consume(&client.in_buf, 1);
+                    consume(u8, &client.in_buf, 1);
                 }
                 client.saw_nul = true;
             }
@@ -205,7 +197,7 @@ const Broker = struct {
             } else {
                 reply = "ERROR\r\n";
             }
-            consume(&client.in_buf, nl + 2);
+            consume(u8, &client.in_buf, nl + 2);
             if (reply) |r| {
                 if (!sendAll(client.fd, r, &.{})) return false;
             }
@@ -222,24 +214,19 @@ const Broker = struct {
             const total_len = header_len + @as(usize, body_len);
             if (data.len < total_len) return;
 
-            const raw = self.gpa.dupe(u8, data[0..total_len]) catch return;
-            defer self.gpa.free(raw);
-            consume(&client.in_buf, total_len);
-
-            const parsed = parseMessage(raw, header_len) orelse continue;
-            var msg_fds: [32]i32 = undefined;
-            const n_fds: usize = @min(parsed.unix_fds, @min(client.in_fds.items.len, msg_fds.len));
-            for (0..n_fds) |i| msg_fds[i] = client.in_fds.items[i];
-            if (n_fds > 0) {
-                const remain = client.in_fds.items.len - n_fds;
-                if (remain > 0) mem.copyForwards(i32, client.in_fds.items[0..remain], client.in_fds.items[n_fds..]);
-                client.in_fds.items.len = remain;
+            const raw = data[0..total_len];
+            const parsed = parseMessage(raw, header_len);
+            if (parsed) |msg| {
+                var msg_fds: [32]i32 = undefined;
+                const n_fds: usize = @min(msg.unix_fds, @min(client.in_fds.items.len, msg_fds.len));
+                for (0..n_fds) |i| msg_fds[i] = client.in_fds.items[i];
+                if (n_fds > 0) consume(i32, &client.in_fds, n_fds);
+                defer {
+                    for (msg_fds[0..n_fds]) |fd| _ = linux.close(fd);
+                }
+                self.dispatch(client, msg, raw[header_len..total_len], msg_fds[0..n_fds]);
             }
-            defer {
-                for (msg_fds[0..n_fds]) |fd| _ = linux.close(fd);
-            }
-
-            self.dispatch(client, parsed, raw[header_len..total_len], msg_fds[0..n_fds]);
+            consume(u8, &client.in_buf, total_len);
         }
     }
 
@@ -297,7 +284,7 @@ const Broker = struct {
             var dec: Decoder = .{ .data = body };
             const name = dec.readString() orelse return self.sendError(client, msg.serial, "org.freedesktop.DBus.Error.InvalidArgs", "bad args");
             const names = self.namesFor(client.bus);
-            var code: u32 = 1; // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER
+            var code: u32 = 1;
             for (names.items) |entry| {
                 if (mem.eql(u8, entry.name, name)) {
                     code = if (entry.client_id == client.id) 4 else 3;
@@ -318,7 +305,7 @@ const Broker = struct {
             var dec: Decoder = .{ .data = body };
             const name = dec.readString() orelse return self.sendError(client, msg.serial, "org.freedesktop.DBus.Error.InvalidArgs", "bad args");
             const names = self.namesFor(client.bus);
-            var code: u32 = 2; // NON_EXISTENT
+            var code: u32 = 2;
             for (names.items, 0..) |entry, i| {
                 if (mem.eql(u8, entry.name, name)) {
                     if (entry.client_id == client.id) {
@@ -391,7 +378,7 @@ const Broker = struct {
 
         if (mem.eql(u8, iface, "org.freedesktop.DBus.Properties") and mem.eql(u8, member, "Get")) {
             var dec: Decoder = .{ .data = body };
-            _ = dec.readString(); // interface
+            _ = dec.readString();
             const prop = dec.readString() orelse return self.sendError(client, msg.serial, "org.freedesktop.DBus.Error.InvalidArgs", "bad args");
             if (mem.eql(u8, prop, "Seat")) {
                 out.writeSig("(so)");
@@ -441,8 +428,8 @@ const Broker = struct {
                 return self.sendError(client, msg.serial, "org.freedesktop.DBus.Error.Failed", "Device not found");
             };
             defer _ = linux.close(dev_fd);
-            out.writeU32(0); // fd index 0
-            out.writeU32(0); // paused = false
+            out.writeU32(0);
+            out.writeU32(0);
             self.sendReplyFrom(client, login_name, msg.serial, "hb", out.buf.items, &.{dev_fd});
             return;
         }
@@ -516,8 +503,6 @@ const Broker = struct {
     }
 };
 
-// ------------------------------------------------------------------ device open
-
 fn openCharDevice(major: u32, minor: u32) ?i32 {
     for ([_][:0]const u8{ "/dev/dri", "/dev/input", "/dev" }) |dir_path| {
         if (findInDir(dir_path, major, minor)) |fd| return fd;
@@ -560,8 +545,6 @@ fn findInDir(dir_path: [:0]const u8, major: u32, minor: u32) ?i32 {
     }
     return null;
 }
-
-// ------------------------------------------------------------------ D-Bus wire
 
 const ParsedMsg = struct {
     msg_type: u8,
@@ -751,8 +734,6 @@ const Encoder = struct {
     }
 };
 
-// ------------------------------------------------------------------ sockets
-
 fn alignUp(n: usize, a: usize) usize {
     return (n + a - 1) & ~(a - 1);
 }
@@ -768,7 +749,7 @@ fn extractCmsgFds(gpa: mem.Allocator, buf: []const u8, controllen: usize, out: *
     while (off + @sizeOf(CmsgHdr) <= controllen) {
         const hdr: *const CmsgHdr = @ptrCast(@alignCast(buf.ptr + off));
         if (hdr.len < @sizeOf(CmsgHdr) or off + hdr.len > controllen) break;
-        if (hdr.level == linux.SOL.SOCKET and hdr.type == 1) { // SCM_RIGHTS
+        if (hdr.level == linux.SOL.SOCKET and hdr.type == 1) {
             const data_start = off + alignUp(@sizeOf(CmsgHdr), @sizeOf(usize));
             const data_end = off + hdr.len;
             var p = data_start;
@@ -830,9 +811,9 @@ fn sendAll(fd: i32, data: []const u8, fds: []const i32) bool {
     return true;
 }
 
-fn consume(list: *std.ArrayList(u8), n: usize) void {
+fn consume(comptime T: type, list: *std.ArrayList(T), n: usize) void {
     const remain = list.items.len - n;
-    if (remain > 0) mem.copyForwards(u8, list.items[0..remain], list.items[n..]);
+    if (remain > 0) mem.copyForwards(T, list.items[0..remain], list.items[n..]);
     list.items.len = remain;
 }
 
@@ -879,7 +860,7 @@ pub fn main() void {
         _ = linux.unlink(session_socket_path);
     }
 
-    var broker: Broker = .{ .gpa = std.heap.page_allocator };
+    var broker: Broker = .{ .gpa = std.heap.smp_allocator };
 
     var pfds: std.ArrayList(linux.pollfd) = .empty;
     while (!stop_requested) {

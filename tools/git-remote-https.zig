@@ -1,9 +1,3 @@
-//! Pure-Zig Git remote helper for HTTPS and HTTP (Smart HTTP v2 and v0/v1).
-//!
-//! Uses Zig's std.http.Client + TLS + /etc/ssl/certs/ca-certificates.crt so
-//! upstream git can clone, fetch, pull and push over HTTPS without libcurl or
-//! OpenSSL.
-
 const std = @import("std");
 const Io = std.Io;
 const http = std.http;
@@ -42,10 +36,10 @@ const Options = struct {
         }
         if (mem.eql(u8, key, "object-format")) return true;
         inline for (.{
-            .{ "progress", "progress" },               .{ "thin", "thin" },
-            .{ "dry-run", "dry_run" },                 .{ "atomic", "atomic" },
+            .{ "progress", "progress" },                   .{ "thin", "thin" },
+            .{ "dry-run", "dry_run" },                     .{ "atomic", "atomic" },
             .{ "force-if-includes", "force_if_includes" }, .{ "cloning", "cloning" },
-            .{ "followtags", "followtags" },           .{ "refetch", "refetch" },
+            .{ "followtags", "followtags" },               .{ "refetch", "refetch" },
             .{ "deepen-relative", "deepen_relative" },
         }) |pair| {
             if (mem.eql(u8, key, pair[0])) {
@@ -119,8 +113,6 @@ fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(128);
 }
 
-// ------------------------------------------------------------ HTTP discovery
-
 const Discovery = struct { payload: []u8, is_v2: bool };
 
 fn discoverRefs(service: []const u8, request_v2: bool) !Discovery {
@@ -145,9 +137,8 @@ fn discoverRefs(service: []const u8, request_v2: bool) !Discovery {
     req.sendBodiless() catch |err| fatal("send GET {s}: {t}", .{ url_str, err });
     var redirect_buf: [8192]u8 = undefined;
     var resp = req.receiveHead(&redirect_buf) catch |err| fatal("receive {s}: {t}", .{ url_str, err });
-    if (resp.head.status != .ok) fatal("HTTP {d} from {s}", .{ @intFromEnum(resp.head.status), url_str });
+    if (resp.head.status != .ok) fatal("HTTP {d} from {s}", .{ @backingInt(resp.head.status), url_str });
 
-    // Update base_url if we were redirected (e.g. missing .git or moved repo).
     const final_url = try std.fmt.allocPrint(gpa, "{f}", .{req.uri});
     defer gpa.free(final_url);
     if (mem.indexOf(u8, final_url, "/info/refs")) |idx| {
@@ -162,7 +153,6 @@ fn discoverRefs(service: []const u8, request_v2: bool) !Discovery {
     defer body.deinit(gpa);
     try readResponse(&resp, &body, null);
 
-    // Strip leading `# service=<svc>\n` pkt-line and its `0000` flush-pkt.
     var pos: usize = 0;
     if (parseHex4(body.items)) |fl| {
         if (fl >= 4 and fl <= body.items.len and mem.startsWith(u8, body.items[4..fl], "# service=")) {
@@ -192,8 +182,6 @@ fn readResponse(resp: *http.Client.Response, out_buf: ?*std.ArrayList(u8), out_f
         if (out_fd) |fd| writeAllFd(fd, chunk[0..n]);
     }
 }
-
-// -------------------------------------------------------- Smart HTTP v2 RPC
 
 fn statelessConnect(service: []const u8) !bool {
     const disc = try discoverRefs(service, true);
@@ -241,13 +229,11 @@ fn postRpc(service: []const u8, req_body: []u8, v2: bool, out_fd: i32) !void {
     req.sendBodyComplete(req_body) catch |err| fatal("send POST {s}: {t}", .{ url_str, err });
     var redirect_buf: [8192]u8 = undefined;
     var resp = req.receiveHead(&redirect_buf) catch |err| fatal("receive POST {s}: {t}", .{ url_str, err });
-    if (resp.head.status != .ok) fatal("HTTP {d} from POST {s}", .{ @intFromEnum(resp.head.status), url_str });
+    if (resp.head.status != .ok) fatal("HTTP {d} from POST {s}", .{ @backingInt(resp.head.status), url_str });
 
     try readResponse(&resp, null, out_fd);
     if (v2) writeAllFd(out_fd, "0002");
 }
-
-// ------------------------------------------------ Smart HTTP v0/v1 list/fetch/push
 
 fn handleList(for_push: bool) !void {
     const service = if (for_push) "git-receive-pack" else "git-upload-pack";
@@ -387,8 +373,6 @@ fn runStatelessSubprocess(argv: []const []const u8, service: []const u8, preambl
         else => std.process.exit(128),
     }
 }
-
-// ------------------------------------------------------------- pkt-line & I/O
 
 fn parseHex4(s: []const u8) ?usize {
     if (s.len < 4) return null;

@@ -1,5 +1,3 @@
-//! Headers with the configuration in config.zon.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -7,13 +5,9 @@ const Text = common.Text;
 
 const List = []const []const u8;
 
-/// What to define, as "NAME" or "NAME VALUE".
 pub const data: struct {
-    /// Of the system that QEMU runs on, and its optional parts.
     host: List,
-    /// Of the emulated machine.
     target: List,
-    /// Emulated devices, without "CONFIG_".
     devices: List,
     glib: List,
 } = @import("config.zon");
@@ -34,7 +28,6 @@ pub fn generate(source: []const u8) void {
     write("x86_64-softmmu-config-devices.h", devices, " 1");
     common.write("qemu-version.h", common.format("#define QEMU_PKGVERSION \"\"\n#define QEMU_FULL_VERSION \"{s}\"\n", .{version}));
 
-    // Code that is not only for this machine must not depend on these.
     var poison: Text = .{};
     for ([_]List{ data.target, devices }) |list| for (list) |line| {
         const name = line[0 .. mem.indexOfScalar(u8, line, ' ') orelse line.len];

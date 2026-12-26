@@ -1,8 +1,3 @@
-//! Generates the files that QEMU and glib make while they are built, for which
-//! they use Python and Meson:
-//! generate out qemu qemu-source keymaps.csv
-//! generate out glib glib-source
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -33,7 +28,6 @@ pub fn main(init: std.process.Init) !void {
         .{ "hmp-commands.hx", "hmp-commands.h" },
         .{ "hmp-commands-info.hx", "hmp-commands-info.h" },
     }) |names| extractCode(source, names[0], names[1]);
-    // Lists the block drivers that are modules: none in a static build.
     common.write("block/module_block.h",
         \\/* AUTOMATICALLY GENERATED, DO NOT MODIFY */
         \\/*
@@ -58,7 +52,6 @@ pub fn main(init: std.process.Init) !void {
     );
 }
 
-/// QEMU's scripts/hxtool: .hx files have documentation between SRST and ERST.
 fn extractCode(source: []const u8, in: []const u8, out: []const u8) void {
     var text: Text = .{};
     var lines = mem.splitScalar(u8, common.read(&.{ source, in }), '\n');

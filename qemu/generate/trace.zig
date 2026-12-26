@@ -1,5 +1,3 @@
-//! QEMU's scripts/tracetool for the "nop" backend: trace points that do nothing.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -7,7 +5,6 @@ const Text = common.Text;
 const fatal = common.fatal;
 const upper = common.upper;
 
-/// Every directory with a trace-events file has its own header.
 pub fn generate(source: []const u8, out: []const u8) void {
     const io = common.io;
     var dir = std.Io.Dir.cwd().openDir(io, source, .{ .iterate = true }) catch |err| fatal("{s}: {t}", .{ source, err });
@@ -53,7 +50,6 @@ pub fn write(out: []const u8, group: []const u8, file: []const u8, events: []con
         number += 1;
         const line = mem.trim(u8, untrimmed, " \t");
         if (line.len == 0 or line[0] == '#') continue;
-        // name(type name, ...) "format"
         const open = mem.indexOfScalar(u8, line, '(');
         const close = mem.indexOfScalar(u8, line, ')');
         if (open == null or close == null or close.? < open.?) fatal("{s}:{d}: not an event", .{ file, number });
@@ -76,7 +72,6 @@ pub fn write(out: []const u8, group: []const u8, file: []const u8, events: []con
     common.write(common.format("{s}/trace-{s}.h", .{ out, group }), h.list.items);
 }
 
-/// Only changes the spaces.
 fn arguments(list: []const u8) []const u8 {
     var text: Text = .{};
     var it = mem.splitScalar(u8, list, ',');

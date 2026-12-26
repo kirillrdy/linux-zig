@@ -1,11 +1,8 @@
-//! What the generators share.
-
 const std = @import("std");
 const mem = std.mem;
 const Io = std.Io;
 
 pub var io: Io = undefined;
-/// Never freed: this is a short-lived program.
 pub var arena: mem.Allocator = undefined;
 pub var out_dir: Io.Dir = undefined;
 
@@ -36,7 +33,6 @@ pub fn upper(s: []const u8) []const u8 {
     return std.ascii.allocUpperString(arena, s) catch @panic("OOM");
 }
 
-/// Replaces everything that cannot be in a C identifier with '_'.
 pub fn identifier(s: []const u8) []const u8 {
     const result = arena.dupe(u8, s) catch @panic("OOM");
     for (result) |*c| if (!std.ascii.isAlphanumeric(c.*)) {
@@ -47,7 +43,6 @@ pub fn identifier(s: []const u8) []const u8 {
 
 pub const Text = struct {
     list: std.ArrayList(u8) = .empty,
-    /// Spaces that `emit` puts before lines, except empty and preprocessor ones.
     indent: usize = 0,
 
     pub fn add(t: *Text, bytes: []const u8) void {
@@ -58,9 +53,6 @@ pub const Text = struct {
         t.list.print(arena, fmt, args) catch @panic("OOM");
     }
 
-    /// Adds whole lines, with each "$(name)" replaced by that field of `values`.
-    /// No space follows a value that ends in " *", so that "$(type) x" also
-    /// looks right for pointers.
     pub fn emit(t: *Text, template: []const u8, values: anytype) void {
         var i: usize = 0;
         var line_start = true;

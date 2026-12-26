@@ -1,6 +1,3 @@
-//! Packs files, symlinks, device nodes and directory trees into deterministic
-//! gzip-compressed newc cpio initramfs archives, and concatenates them.
-
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
@@ -51,10 +48,10 @@ const CpioWriter = struct {
             &hdr,
             "070701{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}{x:0>8}",
             .{
-                self.ino,                 mode,                     @as(u32, 0),
-                @as(u32, 0),              nlink,                    @as(u32, 0),
-                @as(u32, @intCast(filesize)), @as(u32, 0),          @as(u32, 0),
-                rdevmajor,                rdevminor,                @as(u32, @intCast(name.len + 1)),
+                self.ino,                     mode,        @as(u32, 0),
+                @as(u32, 0),                  nlink,       @as(u32, 0),
+                @as(u32, @intCast(filesize)), @as(u32, 0), @as(u32, 0),
+                rdevmajor,                    rdevminor,   @as(u32, @intCast(name.len + 1)),
                 @as(u32, 0),
             },
         ) catch unreachable;
@@ -81,7 +78,6 @@ const CpioWriter = struct {
         if (path.len == 0) return;
         const gop = try self.dirs.getOrPut(arena, path);
         if (gop.found_existing) return;
-        gop.key_ptr.* = try arena.dupe(u8, path);
         try self.writeHeader(path, 0o040755, 2, 0, 0, 0);
     }
 
@@ -135,13 +131,12 @@ fn pack(out_path: []const u8, specs: []const []const u8) !void {
     defer out_file.close(io);
     var out_buf: [1 << 16]u8 = undefined;
     var out_writer = out_file.writerStreaming(io, &out_buf);
-    const window = try arena.alloc(u8, flate.max_window_len);
-    var comp: flate.Compress = try .init(&out_writer.interface, window, .gzip, .level_4);
+    var window: [flate.max_window_len]u8 = undefined;
+    var comp: flate.Compress = try .init(&out_writer.interface, &window, .gzip, .level_4);
 
     var cpio: CpioWriter = .{ .w = &comp.writer };
     for (specs) |spec| {
         if (mem.startsWith(u8, spec, "nod:")) {
-            // nod:<mode_octal>:<major>:<minor>:<guest_path>
             var it = mem.splitScalar(u8, spec["nod:".len..], ':');
             const mode = std.fmt.parseInt(u32, it.next() orelse fatal("bad nod {s}", .{spec}), 8) catch fatal("bad mode {s}", .{spec});
             const major = std.fmt.parseInt(u32, it.next() orelse fatal("bad nod {s}", .{spec}), 10) catch fatal("bad major {s}", .{spec});
@@ -149,7 +144,6 @@ fn pack(out_path: []const u8, specs: []const []const u8) !void {
             const guest = trimSlash(it.rest());
             try cpio.writeCharDev(guest, mode, major, minor);
         } else if (mem.startsWith(u8, spec, "tree:")) {
-            // tree:<guest_dir>=<host_dir>
             const guest, const host = mem.cutScalar(u8, spec["tree:".len..], '=') orelse fatal("bad tree {s}", .{spec});
             const g = trimSlash(guest);
             try cpio.ensureDir(g);
@@ -158,7 +152,6 @@ fn pack(out_path: []const u8, specs: []const []const u8) !void {
             const idx = mem.indexOf(u8, spec, "->").?;
             try cpio.writeSymlink(trimSlash(spec[0..idx]), spec[idx + 2 ..]);
         } else {
-            // [mode_octal:]<guest_path>=<host_file>
             const lhs, const host = mem.cutScalar(u8, spec, '=') orelse fatal("bad spec {s}", .{spec});
             var mode: u32 = 0o755;
             var guest = lhs;
@@ -191,10 +184,6 @@ fn walkDir(cpio: *CpioWriter, host_dir: []const u8, guest_dir: []const u8) !void
     defer dir.close(io);
 
     var entries: std.ArrayList(Entry) = .empty;
-    defer {
-        for (entries.items) |e| arena.free(e.name);
-        entries.deinit(arena);
-    }
     var it = dir.iterate();
     while (try it.next(io)) |e| {
         try entries.append(arena, .{ .name = try arena.dupe(u8, e.name), .kind = e.kind });
@@ -208,10 +197,6 @@ fn walkDir(cpio: *CpioWriter, host_dir: []const u8, guest_dir: []const u8) !void
     for (entries.items) |e| {
         const sub_host = try std.fmt.allocPrint(arena, "{s}/{s}", .{ host_dir, e.name });
         const sub_guest = try std.fmt.allocPrint(arena, "{s}/{s}", .{ guest_dir, e.name });
-        defer {
-            arena.free(sub_host);
-            arena.free(sub_guest);
-        }
         switch (e.kind) {
             .directory => {
                 try cpio.writeDirOnce(sub_guest);
@@ -228,7 +213,6 @@ fn walkDir(cpio: *CpioWriter, host_dir: []const u8, guest_dir: []const u8) !void
     }
 }
 
-/// Concatenates gzipped initramfs layers, padding each to a 4-byte boundary.
 fn concat(out_path: []const u8, inputs: []const []const u8) !void {
     var out_file = try Io.Dir.cwd().createFile(io, out_path, .{});
     defer out_file.close(io);

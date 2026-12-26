@@ -1,18 +1,8 @@
-//! The Kconfig language parser: what flex and bison would generate from the
-//! kernel's scripts/kconfig/lexer.l and parser.y. The rest of Kconfig is still
-//! the kernel's own C code, which this builds the menu tree for.
-//!
-//! Like bison's parser this reads a token only when it needs one, because some
-//! statements change how the text after them is read: `help` starts free text,
-//! `source` switches files, and `NAME =` is followed by a raw value.
-
 const std = @import("std");
 const c = @import("c");
 const mem = std.mem;
 
-/// Variables that the C code declares but the parser defines.
 export var cur_filename: [*c]const u8 = null;
-/// Line of the current statement, while `yylineno` is where the lexer is.
 export var cur_lineno: c_int = 0;
 export var yylineno: c_int = 1;
 export var cdebug: c_int = 0;
@@ -36,7 +26,6 @@ fn failure(comptime format: []const u8, args: anytype) void {
     reportAt(cur_filename, cur_lineno, format, args);
 }
 
-/// Copies a string into memory that C code may free.
 fn copy(text: []const u8) [*:0]u8 {
     const out: [*]u8 = @ptrCast(c.malloc(text.len + 1) orelse @panic("OOM"));
     @memcpy(out[0..text.len], text);
@@ -47,8 +36,6 @@ fn copy(text: []const u8) [*:0]u8 {
 fn free(text: [*:0]u8) void {
     c.free(text);
 }
-
-// ----------------------------------------------------------------------- lexer
 
 const Tag = enum {
     end_of_file,
@@ -72,7 +59,6 @@ const Tag = enum {
     @":=",
     @"+=",
 
-    // Every tag from here on is a keyword.
     bool,
     choice,
     comment,
@@ -114,14 +100,12 @@ const Tag = enum {
 
 const Token = struct {
     tag: Tag,
-    /// For the first tags above, allocated with `copy`.
     text: [*:0]u8 = undefined,
 };
 
 const File = struct {
     text: []const u8,
     at: usize = 0,
-    /// Where the file was included from, to return to.
     parent: ?*File = null,
     parent_name: [*c]const u8 = null,
     parent_line: c_int = 0,
@@ -134,7 +118,6 @@ const Lexer = struct {
     var previous: Tag = .eol;
     var before_previous: Tag = .eol;
 
-    /// The rest of the file.
     fn rest() []const u8 {
         return file.text[file.at..];
     }
@@ -155,7 +138,7 @@ const Lexer = struct {
                 .help => helpText(),
             };
             if (previous == .eol or previous == .help_text) {
-                if (token.tag == .eol) continue; // The parser never sees empty lines.
+                if (token.tag == .eol) continue;
                 cur_lineno = yylineno;
             }
             if (before_previous == .eol and previous == .word) switch (token.tag) {
@@ -237,8 +220,6 @@ const Lexer = struct {
         return endOfFile();
     }
 
-    /// Lets the preprocessor expand what starts here. It gets the whole line,
-    /// since only it knows where that ends, and says how much it did not use.
     fn expand(expander: *const fn ([*c][*c]const u8) callconv(.c) [*c]u8) [*:0]u8 {
         const line = copy(restOfLine());
         defer free(line);
@@ -282,7 +263,6 @@ const Lexer = struct {
         return .{ .tag = .word_quote, .text = copy(out.items) };
     }
 
-    /// Help ends before the first line that is indented less than its first one.
     fn helpText() Token {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(std.heap.c_allocator);
@@ -295,7 +275,6 @@ const Lexer = struct {
             if (text.len == 0 and file.at + line.len < file.text.len) {
                 file.at += line.len + 1;
                 yylineno += 1;
-                // The next line is not indented, so it is a statement.
                 if (peek()) |char| if (mem.indexOfScalar(u8, " \t\n", char) == null) break;
                 append(&out, "\n");
                 continue;
@@ -348,7 +327,7 @@ const Lexer = struct {
             if (n == 0) break;
             text.items.len += n;
         }
-        if (c.ferror(stream) != 0) { // A directory, for example.
+        if (c.ferror(stream) != 0) {
             report("can't read file \"{s}\"\n", .{name});
             c.exit(1);
         }
@@ -386,7 +365,6 @@ const Lexer = struct {
     }
 };
 
-/// Opens a file in the current directory or else in $srctree.
 export fn zconf_fopen(name: [*c]const u8) ?*c.FILE {
     if (c.fopen(name, "r")) |f| return f;
     if (name == null or name[0] == '/') return null;
@@ -396,18 +374,13 @@ export fn zconf_fopen(name: [*c]const u8) ?*c.FILE {
     return c.fopen(path, "r");
 }
 
-// ---------------------------------------------------------------------- parser
-
 const Error = error{
-    /// Handled by the innermost list of statements, which skips the line.
     Syntax,
-    /// The file ended inside of a statement.
     EndOfFile,
 };
 
 const Parser = struct {
     var lookahead: ?Token = null;
-    /// After an error, others are not reported until three tokens were fine.
     var recovering: u8 = 0;
 
     fn peek() Tag {
@@ -432,7 +405,6 @@ const Parser = struct {
         return if (peek() == tag) take() else error.Syntax;
     }
 
-    /// Reports a syntax error at the next token and skips the line.
     fn recover() Error!void {
         if (recovering == 0) {
             error_count += 1;
@@ -451,7 +423,6 @@ const Parser = struct {
     fn file() Error!void {
         if (peek() == .mainmenu) {
             _ = take();
-            // There is no list of statements yet that could handle errors.
             const text = mainMenu() catch {
                 error_count += 1;
                 reportAt(cur_filename, cur_lineno, "syntax error", .{});
@@ -468,10 +439,7 @@ const Parser = struct {
         return title.text;
     }
 
-    /// Parses statements up to the end of the block, and returns the name of the
-    /// block that the last one ends. Without a block it goes on to the end of file.
     fn statements(in_choice: bool, block: ?*c.struct_menu) Error![]const u8 {
-        // Mentions the block if the file ends in it.
         errdefer if (block) |entry| {
             reportAt(entry.filename, entry.lineno, "missing end statement for this entry", .{});
             if (current_menu == entry) c.menu_end_menu();
@@ -562,7 +530,6 @@ const Parser = struct {
                 error_count += 1;
                 reportAt(entry.filename, entry.lineno, "error: choice member must be bool", .{});
             }
-            // list_add_tail
             const link = &entry.sym.*.choice_link;
             const head = &parent.choice_members;
             link.next = head;
@@ -761,7 +728,6 @@ const Parser = struct {
         return if (accept(.@"if")) try expression() else null;
     }
 
-    /// || binds less than &&, and both group from the left.
     fn expression() Error!?*c.struct_expr {
         var left = try conjunction();
         while (accept(.@"||")) left = c.expr_alloc_two(c.E_OR, left, try conjunction());
@@ -795,7 +761,6 @@ const Parser = struct {
         return c.expr_alloc_comp(comparison, left, try symbol());
     }
 
-    /// A symbol where quoted constants are not accepted.
     fn name_() Error!*c.struct_symbol {
         const word = try expect(.word);
         defer free(word.text);
@@ -810,14 +775,11 @@ const Parser = struct {
     }
 };
 
-// ---------------------------------------------------------------------- checks
-
 fn isYes(e: ?*const c.struct_expr) bool {
     const expr = e orelse return true;
     return expr.type == c.E_SYMBOL and expr.left.sym == &c.symbol_yes;
 }
 
-/// Transitional symbols can have nothing but a type and help.
 fn checkTransitional(menu: *const c.struct_menu) bool {
     const message = "error: transitional symbols can only have help sections";
     if (menu.sym == null or menu.sym.*.flags & c.SYMBOL_TRANS == 0) return true;
@@ -860,11 +822,10 @@ export fn conf_parse(name: [*:0]const u8) void {
     cur_filename = c.file_lookup(name, null, 0);
     yylineno = 1;
     c._menu_init();
-    Parser.file() catch {}; // Counted in error_count
+    Parser.file() catch {};
 
     c.str_append(&c.autoconf_cmd, "\n$(autoconfig): $(deps_config)\n$(deps_config): ;\n");
     c.env_write_dep(&c.autoconf_cmd);
-    // Variables are only used while parsing.
     c.variable_all_del();
 
     if (error_count > 0) c.exit(1);
@@ -880,7 +841,6 @@ export fn conf_parse(name: [*:0]const u8) void {
         if (menu.sym != null and c.sym_check_deps(menu.sym) != null) error_count += 1;
         if (!checkTransitional(menu)) error_count += 1;
         if (menu.sym == null or menu.sym.*.name != null) continue;
-        // A symbol without a name is a choice.
         var member: ?*c.struct_menu = c.menu_next(menu, menu);
         while (member) |m| : (member = c.menu_next(m, menu)) {
             if (m.sym != null and !checkChoiceMember(m)) error_count += 1;

@@ -1,8 +1,3 @@
-//! QEMU's scripts/block-coroutine-wrapper.py: definitions of the functions that
-//! headers declare with co_wrapper or no_co_wrapper. The former can be called
-//! outside of a coroutine and run another function inside of one. The latter do
-//! the opposite.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -61,14 +56,11 @@ pub fn generate(source: []const u8, out: []const u8) void {
 
 const Function = struct {
     returns: []const u8,
-    /// Whether the function that it calls must run in a coroutine.
     target_is_coroutine: bool,
-    /// Such as "_mixed_bdrv_rdlock".
     variant: []const u8,
     name: []const u8,
     args: []const u8,
 
-    /// `code` is at the start of a line.
     fn parse(code: []const u8) ?Function {
         var s: Scanner = .{ .code = code };
         const type_name = s.word();
@@ -92,7 +84,6 @@ const Function = struct {
         return mem.indexOf(u8, f.variant, option) != null;
     }
 
-    /// Repeats the format for each argument, with "$(name)" and "$(decl)".
     fn list(f: Function, format: []const u8, separator: []const u8) []const u8 {
         var text: Text = .{};
         var it = mem.splitScalar(u8, f.args, ',');
@@ -107,7 +98,6 @@ const Function = struct {
 
     fn write(f: Function, text: *Text) void {
         const is_void = mem.eql(u8, f.returns, "void");
-        // bdrv_NAME calls bdrv_co_NAME, or the other way around.
         const prefix = mem.indexOfScalar(u8, f.name, '_').?;
         const target = if (f.target_is_coroutine)
             common.format("{s}_co{s}", .{ f.name[0..prefix], f.name[prefix..] })
@@ -244,7 +234,6 @@ const Function = struct {
         , values);
     }
 
-    /// some_name becomes SomeName.
     fn structName(name: []const u8) []const u8 {
         var text: Text = .{};
         var words = mem.splitScalar(u8, name, '_');

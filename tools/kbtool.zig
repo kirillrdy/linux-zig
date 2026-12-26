@@ -1,5 +1,3 @@
-//! Helper for the steps where Kbuild would call binutils, bc, gzip, dd or sed.
-
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
@@ -88,7 +86,6 @@ fn alignUp(x: u64, a: u64) u64 {
     return if (a <= 1) x else (x + a - 1) / a * a;
 }
 
-/// Downloads a single file, which the package manager cannot: out url sha256
 fn fetch(args: []const []const u8) !void {
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     var body: Io.Writer.Allocating = .init(arena);
@@ -101,8 +98,6 @@ fn fetch(args: []const []const u8) !void {
     try write(args[0], body.written());
 }
 
-// ------------------------------------------------------------------------ ELF
-
 const SHT = struct {
     const symtab = 2;
     const strtab = 3;
@@ -113,7 +108,6 @@ const SHT = struct {
 const SHF_ALLOC = 2;
 const SHF_EXCLUDE = 0x80000000;
 
-/// Field positions for the two ELF classes. All targets are little endian.
 const Elf = struct {
     data: []u8,
     is64: bool,
@@ -144,7 +138,6 @@ const Elf = struct {
         return mem.readInt(T, e.data[@intCast(off)..][0..@sizeOf(T)], .little);
     }
 
-    /// Reads a word whose size depends on the class.
     fn word(e: Elf, off: u64) u64 {
         return if (e.is64) e.int(u64, off) else e.int(u32, off);
     }
@@ -255,11 +248,10 @@ const Elf = struct {
     }
 };
 
-/// The letter nm(1) would print, or null for symbols it hides.
 fn symbolLetter(s: Elf.Symbol, secs: []const Elf.Section) ?u8 {
     const kind = s.info & 0xf;
     const bind = s.info >> 4;
-    if (kind == 3 or kind == 4 or s.name.len == 0) return null; // section, file
+    if (kind == 3 or kind == 4 or s.name.len == 0) return null;
     if (s.shndx == 0) return if (bind == 2) (if (kind == 1) 'v' else 'w') else 'U';
     if (bind == 2) return if (kind == 1) 'V' else 'W';
     const lower: u8 = if (s.shndx == 0xfff1)
@@ -292,7 +284,6 @@ fn nm(args: []const []const u8) !void {
     try write(args[0], out.items);
 }
 
-/// objcopy -O binary
 fn binary(args: []const []const u8) !void {
     const e = try Elf.open(args[0]);
     const removed = args[2..];
@@ -321,7 +312,6 @@ fn binary(args: []const []const u8) !void {
     try write(args[1], image);
 }
 
-/// Matches section names; a trailing `*` is a wildcard.
 fn matches(patterns: []const []const u8, name: []const u8) bool {
     for (patterns) |p| {
         if (mem.endsWith(u8, p, "*")) {
@@ -331,7 +321,6 @@ fn matches(patterns: []const []const u8, name: []const u8) bool {
     return false;
 }
 
-/// strip in out all|sections [removed sections]: segments keep their offsets.
 fn strip(args: []const []const u8) !void {
     const e = try Elf.open(args[0]);
     const all = mem.eql(u8, args[2], "all");
@@ -345,7 +334,6 @@ fn strip(args: []const []const u8) !void {
     for (secs, 0..) |s, i| {
         map[i] = 0;
         const alloc = s.flags & SHF_ALLOC != 0;
-        // The section names are written anew.
         const keep = i == 0 or (!mem.eql(u8, s.name, ".shstrtab") and !matches(removed, s.name) and if (alloc) true else !all);
         if (!keep) continue;
         map[i] = @intCast(kept.items.len);
@@ -373,7 +361,6 @@ fn strip(args: []const []const u8) !void {
             s.offset = out.items.len;
             try out.appendSlice(arena, body);
             if (s.type == SHT.symtab) {
-                // Drop the symbols of removed sections.
                 const size: usize = @intCast(e.symsize());
                 const index_at: usize = if (e.is64) 6 else 14;
                 const table = out.items[@intCast(s.offset)..];
@@ -448,7 +435,6 @@ fn appendSection(out: *std.ArrayList(u8), is64: bool, s: Elf.Section) !void {
     try out.appendSlice(arena, w.buffered());
 }
 
-/// objcopy --prefix-symbols: prefix in out
 fn prefixSymbols(args: []const []const u8) !void {
     const prefix = args[0];
     const e = try Elf.open(args[1]);
@@ -459,7 +445,6 @@ fn prefixSymbols(args: []const []const u8) !void {
     const table = secs[table_index];
     const strings = secs[table.link];
 
-    // The string table may also name sections, so the old one stays in front.
     var names: std.ArrayList(u8) = .empty;
     try names.appendSlice(arena, e.data[@intCast(strings.offset)..][0..@intCast(strings.size)]);
     for (try e.symbols(secs), 0..) |s, i| {
@@ -481,8 +466,6 @@ fn prefixSymbols(args: []const []const u8) !void {
     try write(args[2], try mem.concat(arena, u8, &.{ e.data, names.items }));
 }
 
-/// The EFI stub's STUBCPY step: in out [removed sections]. Sections are marked
-/// SHF_EXCLUDE, which makes the final link drop them.
 fn stubcopy(args: []const []const u8) !void {
     const e = try Elf.open(args[0]);
     const secs = try e.sections();
@@ -501,7 +484,6 @@ fn stubcopy(args: []const []const u8) !void {
     try write(args[1], e.data);
 }
 
-/// kallsyms/objtool/sorttable modify their input: in out command...
 fn inplace(args: []const []const u8) !void {
     try write(args[1], try read(args[0]));
     const argv = try mem.concat(arena, []const u8, &.{ args[2..], args[1..2] });
@@ -521,8 +503,6 @@ fn spawn(argv: []const []const u8, stdout: ?Io.File) !void {
     }
 }
 
-/// kallsyms out.S out.bin command...: the assembly refers to the binary part by
-/// path, which has to be a bare name because build outputs move.
 fn kallsyms(args: []const []const u8) !void {
     {
         var f = try Io.Dir.cwd().createFile(io, args[0], .{});
@@ -533,24 +513,19 @@ fn kallsyms(args: []const []const u8) !void {
     try write(args[0], try mem.replaceOwned(u8, arena, text, args[1], std.fs.path.basename(args[1])));
 }
 
-// ----------------------------------------------------------------- generators
-
-/// Concatenates the inputs into a gzip file: out in...
 fn gzip(args: []const []const u8) !void {
     const flate = std.compress.flate;
     var f = try Io.Dir.cwd().createFile(io, args[0], .{});
     defer f.close(io);
     var out_buf: [1 << 16]u8 = undefined;
     var out = f.writerStreaming(io, &out_buf);
-    const window = try arena.alloc(u8, flate.max_window_len);
-    var c: flate.Compress = try .init(&out.interface, window, .gzip, .level_9);
+    var window: [flate.max_window_len]u8 = undefined;
+    var c: flate.Compress = try .init(&out.interface, &window, .gzip, .level_9);
     for (args[1..]) |path| try c.writer.writeAll(try read(path));
     try c.finish();
     try out.interface.flush();
 }
 
-/// Turns the `.ascii "->NAME value comment"` lines of a .s file into a header:
-/// guard in out
 fn offsets(args: []const []const u8) !void {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "#ifndef {s}\n#define {s}\n/* Generated from {s} */\n\n", .{
@@ -581,7 +556,6 @@ fn offsets(args: []const []const u8) !void {
     try write(args[2], out.items);
 }
 
-/// kernel/time/timeconst.bc: hz out
 fn timeconst(args: []const []const u8) !void {
     const hz = try std.fmt.parseInt(u128, args[0], 10);
     if (hz < 2) fatal("HZ={d} makes no sense", .{hz});
@@ -643,7 +617,6 @@ fn timeconst(args: []const []const u8) !void {
     try write(args[1], out.items);
 }
 
-/// Addresses of selected symbols as macros: in out
 fn symbolHeader(args: []const []const u8, prefix: []const u8, as_ul: bool, names: []const []const u8) !void {
     const e = try Elf.open(args[0]);
     const secs = try e.sections();
@@ -664,7 +637,6 @@ fn symbolHeader(args: []const []const u8, prefix: []const u8, as_ul: bool, names
     try write(args[1], out.items);
 }
 
-/// Linker script lines giving real mode symbols physical aliases: out in...
 fn pasyms(args: []const []const u8) !void {
     var lines: std.ArrayList([]const u8) = .empty;
     for (args[1..]) |path| {
@@ -689,7 +661,6 @@ fn pasyms(args: []const []const u8) !void {
     try write(args[0], out.items);
 }
 
-/// setup.bin padded to 4 KiB followed by the protected mode part: setup vmlinux out
 fn bzimage(args: []const []const u8) !void {
     const setup = try read(args[0]);
     var out: std.ArrayList(u8) = .empty;
@@ -699,7 +670,6 @@ fn bzimage(args: []const []const u8) !void {
     try write(args[2], out.items);
 }
 
-/// Extracts .modinfo and the list of built-in modules: in modinfo builtin
 fn modinfo(args: []const []const u8) !void {
     const e = try Elf.open(args[0]);
     const info = for (try e.sections()) |s| {
@@ -722,7 +692,6 @@ fn modinfo(args: []const []const u8) !void {
     try write(args[2], out.items);
 }
 
-/// net/wireless/shipped-certs.c: out in...
 fn regdbCerts(args: []const []const u8) !void {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "#include \"reg.h\"\nconst u8 shipped_regdb_certs[] = {\n\n");
@@ -731,9 +700,6 @@ fn regdbCerts(args: []const []const u8) !void {
     try write(args[0], out.items);
 }
 
-/// modpost names its outputs after its inputs, so give it a directory where
-/// they have the names Kbuild would use:
-/// outdir modpost vmlinux.o flags... -- (name.o path)...
 fn modpost(args: []const []const u8) !void {
     const split = for (args, 0..) |a, i| {
         if (mem.eql(u8, a, "--")) break i;
@@ -781,7 +747,6 @@ const Oid = struct {
     }
 };
 
-/// lib/build_OID_registry, which needs bc and writes garbage without it.
 fn oidRegistry(args: []const []const u8) !void {
     var oids: std.ArrayList(Oid) = .empty;
     var total: usize = 0;

@@ -1,9 +1,3 @@
-//! QEMU's scripts/qapi: C code for the types, commands and events that
-//! qapi/*.json describes. docs/devel/qapi-code-gen.rst explains the language.
-//!
-//! This expects a schema that QEMU's own generator accepts. It checks little and
-//! skips the documentation.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -14,8 +8,6 @@ const format = common.format;
 const identifier = common.identifier;
 const upper = common.upper;
 
-/// Writes the files to `out`. Returns the names of the .trace-events files, which
-/// are not written, with their contents.
 pub fn generate(source: []const u8, out: []const u8) []const TraceEvents {
     Schema.load(source, "qapi-schema.json");
     generateTypes(out);
@@ -29,8 +21,6 @@ pub fn generate(source: []const u8, out: []const u8) []const TraceEvents {
 }
 
 pub const TraceEvents = struct { name: []const u8, text: []const u8 };
-
-// The schema
 
 const Value = union(enum) {
     string: []const u8,
@@ -54,13 +44,11 @@ const Value = union(enum) {
         return (v.get(key) orelse return default).boolean;
     }
 
-    /// Lists may have just the string for an object with only this key.
     fn stringOr(v: Value, key: []const u8) Value {
         return if (v == .object) v.get(key).? else v;
     }
 };
 
-/// A preprocessor expression, or "" for something unconditional.
 const Condition = []const u8;
 
 const Feature = struct {
@@ -78,7 +66,6 @@ const EnumMember = struct {
     features: []const Feature = &.{},
 };
 
-/// A member of an object, or a branch of a union or alternate.
 const Member = struct {
     name: []const u8,
     type_name: []const u8,
@@ -90,7 +77,6 @@ const Member = struct {
         return Schema.getType(m.type_name);
     }
 
-    /// Whether a has_NAME says that the member is there. Others can be null.
     fn needHas(m: Member) bool {
         const t = m.getType();
         return m.optional and (t.kind == .array or !mem.endsWith(u8, t.cType(), " *"));
@@ -107,7 +93,6 @@ const Type = struct {
 
     const Kind = union(enum) {
         builtin: struct { json: []const u8, c: []const u8 },
-        /// The name of the element type.
         array: []const u8,
         enumeration: struct { members: []const EnumMember, prefix: ?[]const u8 },
         object: Object,
@@ -116,7 +101,6 @@ const Type = struct {
 
     const Object = struct {
         base: ?[]const u8 = null,
-        /// Without those of the base.
         members: []const Member = &.{},
         branches: ?struct { tag: []const u8, variants: []const Member } = null,
 
@@ -139,7 +123,6 @@ const Type = struct {
         }
     };
 
-    /// Made for an object that the schema does not give a name.
     fn isImplicit(t: *const Type) bool {
         return mem.startsWith(u8, t.name, "q_");
     }
@@ -185,7 +168,6 @@ const Type = struct {
         };
     }
 
-    /// The name that clients see, which does not reveal the one in the schema.
     fn maskedName(t: *const Type) []const u8 {
         return switch (t.kind) {
             .builtin => |b| if (mem.eql(u8, b.json, "int")) "int" else t.name,
@@ -217,13 +199,11 @@ const Event = struct {
     boxed: bool,
 };
 
-/// Each file is a module. There is only ever one schema.
 const Schema = struct {
     const Entity = union(enum) {
         type: *Type,
         command: Command,
         event: Event,
-        /// Index of a module.
         include: usize,
     };
 
@@ -231,7 +211,6 @@ const Schema = struct {
         name: []const u8,
         entities: std.ArrayList(Entity) = .empty,
 
-        /// "qapi-types" becomes "qapi-types-NAME".
         fn fileName(m: *const Module, what: []const u8) []const u8 {
             return switch (m - modules.items.ptr) {
                 0 => systemFileName(what, "builtin"),
@@ -243,11 +222,8 @@ const Schema = struct {
 
     var modules: std.ArrayList(Module) = .empty;
     var types: std.StringHashMapUnmanaged(*Type) = .empty;
-    /// The number of types, commands and events so far.
     var definitions: usize = 0;
     var features: std.ArrayList([]const u8) = .empty;
-    /// In order of definition. Arrays can come before their element type, which
-    /// decides on the module.
     var entities: std.ArrayList(struct { module: usize, entity: Entity }) = .empty;
 
     fn load(dir: []const u8, main: []const u8) void {
@@ -387,7 +363,6 @@ const Schema = struct {
         return if (v == .list) addArray(v.list[0].string, module) else v.string;
     }
 
-    /// Defines a type if `v` has members instead of the name of one.
     fn objectName(v: ?Value, owner: []const u8, role: []const u8, cond: Condition, module: usize) ?[]const u8 {
         const value = v orelse return null;
         if (value == .string) return value.string;
@@ -425,7 +400,6 @@ const Schema = struct {
         return result;
     }
 
-    /// Unions need not list the values of the tag that add no members.
     fn addMissingBranches(t: *Type) void {
         if (t.kind != .object) return;
         const branches = if (t.kind.object.branches) |*b| b else return;
@@ -460,7 +434,6 @@ const Schema = struct {
     }
 };
 
-/// The files are like JSON, with single quotes and with comments.
 const Parser = struct {
     file: []const u8,
     src: []const u8,
@@ -470,7 +443,6 @@ const Parser = struct {
         fatal("{s}:{d}: syntax error", .{ p.file, 1 + mem.countScalar(u8, p.src[0..p.pos], '\n') });
     }
 
-    /// The first character of the next token, or 0 at the end.
     fn peek(p: *Parser) u8 {
         while (p.pos < p.src.len) switch (p.src[p.pos]) {
             ' ', '\t', '\r', '\n' => p.pos += 1,
@@ -532,11 +504,8 @@ const Parser = struct {
     }
 };
 
-// Names in C
-
 const reserved: std.StaticStringMap(void) = .initComptime(blk: {
     const words = [_][]const u8{
-        // C
         "auto",       "break",      "case",             "char",          "const",    "continue",
         "default",    "do",         "double",           "else",          "enum",     "extern",
         "float",      "for",        "goto",             "if",            "int",      "long",
@@ -544,18 +513,14 @@ const reserved: std.StaticStringMap(void) = .initComptime(blk: {
         "struct",     "switch",     "typedef",          "union",         "unsigned", "void",
         "volatile",   "while",      "inline",           "restrict",      "_Bool",    "_Complex",
         "_Imaginary", "_Alignas",   "_Alignof",         "_Atomic",       "_Generic", "_Noreturn",
-        "asm",        "typeof",     "_Static_assert",   "_Thread_local",
-        // C++
-        "bool",     "catch",
+        "asm",        "typeof",     "_Static_assert",   "_Thread_local", "bool",     "catch",
         "class",      "const_cast", "delete",           "dynamic_cast",  "explicit", "false",
         "friend",     "mutable",    "namespace",        "new",           "operator", "private",
         "protected",  "public",     "reinterpret_cast", "static_cast",   "template", "this",
         "throw",      "true",       "try",              "typeid",        "typename", "using",
         "virtual",    "wchar_t",    "and",              "and_eq",        "bitand",   "bitor",
         "compl",      "not",        "not_eq",           "or",            "or_eq",    "xor",
-        "xor_eq",
-        // Macros of some systems
-            "unix",       "errno",            "mips",          "sparc",    "i386",
+        "xor_eq",     "unix",       "errno",            "mips",          "sparc",    "i386",
         "linux",
     };
     var list: [words.len]struct { []const u8 } = undefined;
@@ -568,7 +533,6 @@ fn safeName(name: []const u8) []const u8 {
     return if (reserved.has(c) or std.ascii.isDigit(c[0])) concat(&.{ "q_", c }) else c;
 }
 
-/// EnumName1 becomes ENUM_NAME1.
 fn camelToUpper(name: []const u8) []const u8 {
     var ret: std.ArrayList(u8) = .empty;
     ret.append(common.arena, name[0]) catch @panic("OOM");
@@ -577,7 +541,6 @@ fn camelToUpper(name: []const u8) []const u8 {
         const n = ret.items.len;
         const is_upper = std.ascii.isUpper(c);
         if (was_upper and !is_upper) {
-            // The word began with the last upper case letter.
             if (n > 2 and std.ascii.isAlphanumeric(ret.items[n - 2])) ret.insert(common.arena, n - 1, '_') catch @panic("OOM");
         } else if (is_upper and !was_upper) {
             if (std.ascii.isAlphanumeric(ret.items[n - 1])) ret.append(common.arena, '_') catch @panic("OOM");
@@ -602,8 +565,6 @@ fn featureMask(features: []const Feature) []const u8 {
     return text.list.items;
 }
 
-// Files
-
 fn systemFileName(what: []const u8, name: []const u8) []const u8 {
     return format("qapi-{s}-{s}", .{ name, what["qapi-".len..] });
 }
@@ -616,7 +577,6 @@ fn closeIf(text: *Text, cond: Condition) void {
     if (cond.len != 0) text.print("#endif /* {s} */\n", .{cond});
 }
 
-/// A .c or .h file. The preamble comes before the body.
 const Code = struct {
     preamble: Text = .{},
     body: Text = .{},
@@ -626,7 +586,6 @@ const Code = struct {
         c.marks = .{ c.preamble.list.items.len, c.body.list.items.len };
     }
 
-    /// Makes what was added since `begin` depend on the condition.
     fn end(c: *Code, cond: Condition) void {
         for ([_]*Text{ &c.preamble, &c.body }, c.marks) |text, mark| {
             const added = common.arena.dupe(u8, text.list.items[mark..]) catch @panic("OOM");
@@ -711,7 +670,6 @@ fn include(f: *File, module: usize, what: []const u8) void {
     f.h.preamble.print("#include \"{s}.h\"\n", .{Schema.modules.items[module].fileName(what)});
 }
 
-/// The parameters of a function that takes the members of `arg`.
 fn parameters(arg: ?[]const u8, boxed: bool, extra: ?[]const u8) []const u8 {
     var text: Text = .{};
     if (arg) |name| {
@@ -735,8 +693,6 @@ fn parameters(arg: ?[]const u8, boxed: bool, extra: ?[]const u8) []const u8 {
 fn hasArguments(arg: ?[]const u8, boxed: bool) bool {
     return boxed or if (arg) |name| !Schema.getType(name).kind.object.isEmpty() else false;
 }
-
-// qapi-types
 
 fn generateTypes(out: []const u8) void {
     const copyright = "Copyright IBM, Corp. 2011\n * Copyright (c) 2013-2018 Red Hat Inc.";
@@ -802,7 +758,6 @@ fn generateType(f: *File, t: *Type, seen: *std.StringHashMapUnmanaged(void)) voi
             \\
         , .{ .name = name, .element = Schema.getType(t.kind.array).cType() });
     } else {
-        // These have conditions of their own, for each struct.
         f.end(cond);
         writeStruct(&f.h.body, t, seen);
         f.begin();
@@ -899,7 +854,6 @@ fn writeEnumLookup(text: *Text, name: []const u8, members: []const EnumMember, p
     , values);
 }
 
-/// Defines an object or alternate, after the branches that it embeds.
 fn writeStruct(text: *Text, t: *Type, seen: *std.StringHashMapUnmanaged(void)) void {
     if ((seen.getOrPut(common.arena, t.name) catch @panic("OOM")).found_existing) return;
     const variants: ?[]const Member = switch (t.kind) {
@@ -950,8 +904,6 @@ fn writeStructMembers(text: *Text, members: []const Member) void {
         closeIf(text, m.cond);
     }
 }
-
-// qapi-visit
 
 fn generateVisitors(out: []const u8) void {
     const copyright = "Copyright IBM, Corp. 2011\n * Copyright (C) 2014-2018 Red Hat, Inc.";
@@ -1253,8 +1205,6 @@ fn writeVisitAlternate(c: *Text, t: *Type, variants: []const Member) void {
     , values);
 }
 
-// qapi-commands
-
 fn generateCommands(out: []const u8) []const TraceEvents {
     const copyright = "Copyright IBM, Corp. 2011\n * Copyright (C) 2014-2018 Red Hat, Inc.";
     var trace_events: std.ArrayList(TraceEvents) = .empty;
@@ -1482,8 +1432,6 @@ fn generateCommand(f: *File, command: Command) void {
     );
 }
 
-// qapi-events
-
 fn generateEvents(out: []const u8) void {
     const copyright = "Copyright (c) 2014 Wenchao Xia\n * Copyright (c) 2015-2018 Red Hat Inc.";
     var names: std.ArrayList(EnumMember) = .empty;
@@ -1629,8 +1577,6 @@ fn generateEvent(f: *File, event: Event) void {
     );
 }
 
-// qapi-type-infos
-
 fn generateTypeInfos(out: []const u8) void {
     for (Schema.modules.items, 0..) |*module, i| {
         var f: File = .{
@@ -1682,15 +1628,11 @@ fn generateTypeInfos(out: []const u8) void {
     }
 }
 
-// qapi-introspect
-
-/// Data for the query-qmp-schema command.
 const Json = union(enum) {
     null,
     string: []const u8,
     boolean: bool,
     list: []const Item,
-    /// Sorted by key.
     dict: []const Entry,
 
     const Entry = struct { key: []const u8, value: Json };
@@ -1743,7 +1685,6 @@ const Introspection = struct {
     seen: std.StringHashMapUnmanaged(void) = .empty,
     items: std.ArrayList(Json.Item) = .empty,
 
-    /// Adds the common keys to `entries`, unless there is one with this name.
     fn add(
         self: *Introspection,
         name: []const u8,
@@ -1874,8 +1815,6 @@ fn generateIntrospection(out: []const u8) void {
     f.c.body.add(";\n");
     f.write(out);
 }
-
-// qapi-features
 
 fn generateFeatures(out: []const u8) void {
     var f: File = .{

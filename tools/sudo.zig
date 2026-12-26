@@ -1,5 +1,3 @@
-//! Minimal setuid-root helper for running privileged commands from the user shell.
-
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -25,7 +23,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     count += 1;
 
     var it = init.args.iterate();
-    _ = it.skip(); // argv[0]
+    _ = it.skip();
     var has_cmd = false;
     while (it.next()) |arg| {
         if (!has_cmd) {

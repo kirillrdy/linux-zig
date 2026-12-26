@@ -1,6 +1,3 @@
-//! What glib's Meson build makes: glibconfig.h and config.h, for 64-bit Linux, and
-//! the output of tools/gen-visibility-macros.py.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
@@ -69,7 +66,6 @@ const variables: std.StaticStringMap([]const u8) = .initComptime(.{
     .{ "g_byte_order", "G_LITTLE_ENDIAN" },
 });
 
-/// For the #mesondefine lines. Others are not defined.
 const defines: std.StaticStringMap([]const u8) = .initComptime(.{
     .{ "GLIB_HAVE_ALLOCA_H", "" },
     .{ "GLIB_USING_SYSTEM_PRINTF", "" },
@@ -158,7 +154,6 @@ fn writeVersions(template: []const u8, version: std.SemanticVersion) void {
     common.write("glib/gversionmacros.h", text.list.items);
 }
 
-/// Macros to mark functions as public, and as deprecated or new in some version.
 fn writeVisibility(path: []const u8, namespace: []const u8, version: std.SemanticVersion) void {
     var text: Text = .{};
     text.emit(

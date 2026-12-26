@@ -1,11 +1,8 @@
-//! Reads a `.config` and renders what Kconfig's syncconfig would write.
-
 const std = @import("std");
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
 pub const Config = struct {
-    /// Values as written: `y`, `m`, `42`, `0x10`, `"text"`.
     values: std.array_hash_map.String([]const u8) = .empty,
 
     pub fn parse(arena: Allocator, text: []const u8) Config {
@@ -25,12 +22,10 @@ pub const Config = struct {
         return mem.eql(u8, v, "y");
     }
 
-    /// A value without quotes, or empty.
     pub fn string(c: Config, arena: Allocator, name: []const u8) []const u8 {
         return unquote(arena, c.values.get(name) orelse return "");
     }
 
-    /// include/config/auto.conf
     pub fn autoConf(c: Config, arena: Allocator) []const u8 {
         var out: std.ArrayList(u8) = .empty;
         for (c.values.keys(), c.values.values()) |k, v|
@@ -38,7 +33,6 @@ pub const Config = struct {
         return out.items;
     }
 
-    /// include/generated/autoconf.h
     pub fn autoconfHeader(c: Config, arena: Allocator) []const u8 {
         var out: std.ArrayList(u8) = .empty;
         for (c.values.keys(), c.values.values()) |k, v| {

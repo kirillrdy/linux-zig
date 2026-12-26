@@ -1,11 +1,3 @@
-//! Builds a static wpa_supplicant for WPA2 personal and open networks.
-//!
-//! The file list and macros are what its makefile selects for this .config:
-//! CONFIG_DRIVER_NL80211, CONFIG_LIBNL32, CONFIG_CTRL_IFACE, CONFIG_IEEE80211AC,
-//! AX and BE, CONFIG_NO_CONFIG_WRITE and CONFIG_NO_CONFIG_BLOBS, with
-//! CONFIG_BACKEND=none, CONFIG_TLS=internal and CONFIG_INTERNAL_LIBTOMMATH.
-//! WPA3 and enterprise networks would need a larger crypto library.
-
 const std = @import("std");
 const Build = std.Build;
 

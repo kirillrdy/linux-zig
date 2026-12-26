@@ -1,13 +1,9 @@
-//! QEMU's scripts/feature_to_c.py: the register descriptions for gdb, in XML, as
-//! C strings with a table of the registers.
-
 const std = @import("std");
 const mem = std.mem;
 const common = @import("common.zig");
 const Text = common.Text;
 const fatal = common.fatal;
 
-/// The ones of configs/targets/x86_64-softmmu.mak.
 const files = [_][]const u8{ "i386-64bit.xml", "i386-64bit-apx.xml" };
 
 pub fn generate(source: []const u8, out: []const u8) void {
@@ -74,7 +70,6 @@ fn attribute(tag: []const u8, name: []const u8) ?[]const u8 {
     return tag[start .. mem.indexOfScalarPos(u8, tag, start, '"') orelse return null];
 }
 
-/// A C string with each line on a line of its own.
 fn writeLiteral(text: *Text, indent: usize, bytes: []const u8) void {
     var rest = bytes;
     while (true) {
