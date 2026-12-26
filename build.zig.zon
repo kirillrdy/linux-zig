@@ -57,12 +57,12 @@
             .hash = "N-V-__8AAJ2zQgClfH6xXskc5AbOSJORHz42XpIzT7AgZ9IG",
         },
         .terminal_zig = .{
-            .url = "git+https://github.com/kirillrdy/terminal-zig.git#2adacb1009a6d4ce215bb10091145be55b3c97d5",
-            .hash = "terminal-0.1.0-k_XgDuWeBAARg0LMsLmbZKts2A6hJh5mT0NzrwRRbr2E",
+            .url = "git+https://github.com/kirillrdy/terminal-zig.git#6aa20e60cc917a89ed4120f990b367b120de5d3e",
+            .hash = "terminal-0.1.0-k_XgDjFrBQD0EYwPn9N9DTKZV5F0WS0UcZVUM8ByRkhH",
         },
         .browser_zig = .{
-            .url = "git+https://github.com/kirillrdy/browser-zig.git#7c5b9fc2be12536a302cd66b063233c85c7575d5",
-            .hash = "browser-0.1.0-9yyRCDrENQCgM02rmK3UDIEFDsDXqxWu2g4whETpVHNo",
+            .url = "git+https://github.com/kirillrdy/browser-zig.git#cdf7347dde175f9e00bb2a4e02f9af95c2949382",
+            .hash = "browser-0.1.0-9yyRCAP3OwBKFxzS5lff-bjmvwH5-EOHmg_6ViYZbGzr",
         },
         .zig_linux = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
