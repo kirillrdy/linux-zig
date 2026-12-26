@@ -158,10 +158,7 @@ pub const Kbuild = struct {
 
     fn visit(k: *Kbuild, parent: *Make, dir: []const u8, builtin: bool) void {
         const a = k.opt.arena;
-        var arena_state: std.heap.ArenaAllocator = .init(k.opt.shared.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        var m = k.enter(parent, dir, arena);
+        var m = k.enter(parent, dir, a);
 
         const lib_objs = m.words("lib-y");
         const objs = m.words("real-obj-y");
@@ -179,7 +176,7 @@ pub const Kbuild = struct {
             if (mem.endsWith(u8, o, "/modules.order")) {
                 const sub = o[0 .. o.len - "/modules.order".len];
                 // Directories in both obj-y and obj-m were visited above.
-                const as_builtin = std.fmt.allocPrint(arena, "{s}/built-in.a", .{sub}) catch @panic("OOM");
+                const as_builtin = std.fmt.allocPrint(a, "{s}/built-in.a", .{sub}) catch @panic("OOM");
                 const seen = for (objs) |y| {
                     if (mem.eql(u8, y, as_builtin)) break true;
                 } else false;
@@ -190,7 +187,7 @@ pub const Kbuild = struct {
             var list: std.ArrayList(usize) = .empty;
             for (lib_objs) |o| if (k.object(&m, o)) |i| list.append(a, i) catch @panic("OOM");
             k.tree.libraries.append(a, .{
-                .dir = a.dupe(u8, dir) catch @panic("OOM"),
+                .dir = dir,
                 .objects = list.items,
             }) catch @panic("OOM");
         }
@@ -207,7 +204,7 @@ pub const Kbuild = struct {
         const target = if (mem.eql(u8, obj, ".")) std.fmt.allocPrint(m.arena, "./{s}", .{path}) catch @panic("OOM") else path;
         const target_stem = if (mem.startsWith(u8, target, obj)) target[obj.len + 1 .. target.len - 2] else stem;
 
-        var new: Object = .{ .stem = a.dupe(u8, stem) catch @panic("OOM"), .lang = .c, .flags = &.{} };
+        var new: Object = .{ .stem = stem, .lang = .c, .flags = &.{} };
         const derived: ?[2][]const u8 = if (mem.endsWith(u8, stem, ".pi"))
             .{ ".pi", "OBJCOPYFLAGS" }
         else if (mem.endsWith(u8, stem, ".stub"))
@@ -220,19 +217,19 @@ pub const Kbuild = struct {
             m.enterTarget(path, target_stem, base, &.{});
             defer m.leaveTarget();
             new.source = k.tree.objects.items[base_index].stem;
-            new.objcopy = dupeAll(a, mk.shellSplit(m.arena, m.get(d[1])));
+            new.objcopy = mk.shellSplit(a, m.get(d[1]));
         } else {
             const src = k.findSource(m, stem) orelse {
                 k.tree.missing.append(a, new.stem) catch @panic("OOM");
                 return null;
             };
             new.lang = src.lang;
-            new.source = a.dupe(u8, src.path) catch @panic("OOM");
+            new.source = src.path;
             m.enterTarget(target, target_stem, m.expand(std.fmt.allocPrint(m.arena, "{s}/{s}", .{ k.opt.srctree, src.path }) catch @panic("OOM")), k.inherit);
             defer m.leaveTarget();
             new.flags = cleanFlags(a, mk.shellSplit(m.arena, m.get(if (src.lang == .c) "c_flags" else "a_flags")));
             if (m.get("CONFIG_OBJTOOL").len > 0 and mem.trim(u8, m.get("objtool-enabled"), " ").len > 0)
-                new.objtool = dupeAll(a, mk.shellSplit(m.arena, m.get("objtool-args")));
+                new.objtool = mk.shellSplit(a, m.get("objtool-args"));
         }
         const index = k.tree.objects.items.len;
         k.tree.objects.append(a, new) catch @panic("OOM");
@@ -288,14 +285,14 @@ pub const Kbuild = struct {
         // on real-obj-m finds the same answer.
         m.overlay.?.put(m.arena, "part-of-module", .{ .value = "y", .recursive = false }) catch @panic("OOM");
         const objtool = if (m.get("CONFIG_OBJTOOL").len > 0)
-            dupeAll(a, mk.shellSplit(m.arena, m.get("objtool-args")))
+            mk.shellSplit(a, m.get("objtool-args"))
         else
             &.{};
-        const ld = dupeAll(a, mk.shellSplit(m.arena, m.get("ld_flags")));
+        const ld = mk.shellSplit(a, m.get("ld_flags"));
         m.leaveTarget();
 
         k.tree.modules.append(a, .{
-            .name = a.dupe(u8, stem) catch @panic("OOM"),
+            .name = stem,
             .parts = parts.items,
             .composite = names.len > 0,
             .objtool = objtool,
@@ -308,9 +305,7 @@ pub const Kbuild = struct {
     /// scripts/Makefile.modfinal and scripts/Makefile.vmlinux.
     pub fn final(k: *Kbuild, target: []const u8, is_module: bool) Final {
         const a = k.opt.arena;
-        var arena_state: std.heap.ArenaAllocator = .init(k.opt.shared.gpa);
-        defer arena_state.deinit();
-        var m = k.context(arena_state.allocator());
+        var m = k.context(a);
         if (is_module) m.parseText(
             \\modname = $(notdir $(@:.mod.o=))
             \\part-of-module = y
@@ -321,7 +316,7 @@ pub const Kbuild = struct {
         return .{
             .flags = cleanFlags(a, mk.shellSplit(m.arena, m.get("c_flags"))),
             .objtool = if (m.get("CONFIG_OBJTOOL").len > 0 and m.get("objtool-enabled").len > 0)
-                dupeAll(a, mk.shellSplit(m.arena, m.get("objtool-args")))
+                mk.shellSplit(a, m.get("objtool-args"))
             else
                 &.{},
         };
@@ -397,13 +392,7 @@ fn cleanFlags(arena: Allocator, args: []const []const u8) []const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (args) |arg| {
         if (mem.startsWith(u8, arg, "-Wp,-MMD,")) continue;
-        out.append(arena, arena.dupe(u8, arg) catch @panic("OOM")) catch @panic("OOM");
+        out.append(arena, arg) catch @panic("OOM");
     }
     return out.items;
-}
-
-pub fn dupeAll(arena: Allocator, args: []const []const u8) []const []const u8 {
-    const out = arena.alloc([]const u8, args.len) catch @panic("OOM");
-    for (args, out) |s, *d| d.* = arena.dupe(u8, s) catch @panic("OOM");
-    return out;
 }

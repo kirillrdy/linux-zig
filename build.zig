@@ -17,8 +17,6 @@ const LazyPath = Build.LazyPath;
 const Run = Build.Step.Run;
 
 pub fn build(b: *Build) void {
-    b.debug_stack_frames_count = 0; // There are thousands of steps.
-
     const source = b.option([]const u8, "source", "Build this kernel tree instead of the pinned release");
     const config_path = b.option([]const u8, "config", "Kernel configuration (default: .config)") orelse ".config";
     const timestamp = b.option([]const u8, "timestamp", "Build date to embed; fixed by default so builds are reproducible") orelse
