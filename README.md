@@ -105,12 +105,13 @@ In `zig build run`, connect a VNC viewer to `127.0.0.1:5900` (or pass
 ## QEMU
 
 `qemu/` is a package of its own that builds a static `qemu-system-x86_64` 11.2.0
-with glib, pcre2, pixman and zlib. `zig build qemu` builds it from here, and in `qemu/`:
+with glib, pcre2, pixman, libslirp and zlib. `zig build qemu` builds it from
+here, and in `qemu/`:
 
     zig build run -- -M q35 -nographic ...
 
-It has KVM, TCG, VNC and all default x86 devices, but no local graphical window,
-audio or user networking (slirp). QEMU describes its build in Meson and generates
+It has KVM, TCG, VNC, user networking (slirp) and all default x86 devices, but
+no local graphical window or audio. QEMU describes its build in Meson and generates
 code with Python. `qemu/generate/` is a Zig version of those generators, and
 `qemu/sources.zon` and `qemu/generate/config.zon` hold what Meson decides for this
 configuration. `qemu/regenerate.sh` recreates the last two, with Python and Meson.

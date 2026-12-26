@@ -66,6 +66,7 @@ pub fn build(b: *Build) void {
     const zlib = buildZlib(b, module_options);
     const pixman = buildPixman(b, module_options);
     const glib = buildGlib(b, generate, module_options);
+    const slirp = buildSlirp(b, glib, module_options);
 
     const util = b.createModule(module_options);
     addQemuSources(b, util, generated, sources.util);
@@ -85,8 +86,10 @@ pub fn build(b: *Build) void {
         m.addSystemIncludePath(headers.getDirectory());
         m.addIncludePath(zlib.getEmittedIncludeTree());
         m.addIncludePath(pixman.getEmittedIncludeTree());
+        m.addIncludePath(slirp.getEmittedIncludeTree());
         m.addIncludePath(glib.getEmittedIncludeTree());
     }
+    exe.root_module.linkLibrary(slirp);
     exe.root_module.linkLibrary(glib);
     exe.root_module.linkLibrary(pixman);
     exe.root_module.linkLibrary(zlib);
@@ -186,6 +189,44 @@ fn buildGlib(b: *Build, generate: *Build.Step.Compile, options: Build.Module.Cre
     lib.installHeadersDirectory(source.path("glib"), "glib", .{});
     lib.installHeadersDirectory(generated.path(b, "glib"), "", .{});
     lib.installHeadersDirectory(generated.path(b, "glib"), "glib", .{});
+    return lib;
+}
+
+fn buildSlirp(b: *Build, glib: *Build.Step.Compile, options: Build.Module.CreateOptions) *Build.Step.Compile {
+    const source = b.dependency("slirp", .{});
+    const generated = b.addWriteFiles();
+    _ = generated.add("libslirp-version.h",
+        \\#ifndef LIBSLIRP_VERSION_H_
+        \\#define LIBSLIRP_VERSION_H_
+        \\#define SLIRP_MAJOR_VERSION 4
+        \\#define SLIRP_MINOR_VERSION 9
+        \\#define SLIRP_MICRO_VERSION 9
+        \\#define SLIRP_VERSION_STRING "4.9.9"
+        \\#define SLIRP_CHECK_VERSION(major,minor,micro) (SLIRP_MAJOR_VERSION > (major) || (SLIRP_MAJOR_VERSION == (major) && SLIRP_MINOR_VERSION > (minor)) || (SLIRP_MAJOR_VERSION == (major) && SLIRP_MINOR_VERSION == (minor) && SLIRP_MICRO_VERSION >= (micro)))
+        \\#endif
+        \\
+    );
+    const m = b.createModule(options);
+    m.addIncludePath(generated.getDirectory());
+    m.addIncludePath(source.path("src"));
+    m.addIncludePath(glib.getEmittedIncludeTree());
+    m.addCSourceFiles(.{
+        .root = source.path("src"),
+        .files = &.{
+            "arp_table.c", "bootp.c",      "cksum.c",      "dhcpv6.c",
+            "dnssearch.c", "if.c",         "ip6_icmp.c",   "ip6_input.c",
+            "ip6_output.c", "ip_icmp.c",   "ip_input.c",   "ip_output.c",
+            "mbuf.c",      "misc.c",       "ncsi.c",       "ndp_table.c",
+            "sbuf.c",      "slirp.c",      "socket.c",     "state.c",
+            "stream.c",    "tcp_input.c",  "tcp_output.c", "tcp_subr.c",
+            "tcp_timer.c", "tftp.c",       "udp.c",        "udp6.c",
+            "util.c",      "version.c",    "vmstate.c",
+        },
+        .flags = &.{ "-std=gnu99", "-w", "-DG_LOG_DOMAIN=\"Slirp\"", "-DBUILDING_LIBSLIRP" },
+    });
+    const lib = b.addLibrary(.{ .name = "slirp", .linkage = .static, .root_module = m });
+    lib.installHeader(source.path("src/libslirp.h"), "libslirp.h");
+    lib.installHeader(generated.getDirectory().path(b, "libslirp-version.h"), "libslirp-version.h");
     return lib;
 }
 

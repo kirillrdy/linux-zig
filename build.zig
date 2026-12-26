@@ -1313,6 +1313,7 @@ const Kernel = struct {
             "-machine", "q35,accel=kvm:tcg",     "-cpu",    "max",
             "-vga",     "none",                  "-device", "virtio-gpu-pci",
             "-device",  "virtio-keyboard-pci",   "-device", "virtio-tablet-pci",
+            "-netdev",  "user,id=net0",          "-device", "virtio-net-pci,netdev=net0",
             "-kernel",
         });
         qemu.addFileArg(image.bzimage);

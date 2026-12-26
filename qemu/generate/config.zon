@@ -71,6 +71,7 @@
         "CONFIG_SENDFILE",
         "CONFIG_SETNS",
         "CONFIG_SIGNALFD",
+        "CONFIG_SLIRP",
         "CONFIG_SYNCFS",
         "CONFIG_SYNC_FILE_RANGE",
         "CONFIG_SYSCONFDIR \"/etc\"",

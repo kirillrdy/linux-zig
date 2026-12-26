@@ -130,6 +130,7 @@
             "net/checksum.c",
             "net/dgram.c",
             "net/dump.c",
+            "net/slirp.c",
             "net/eth.c",
             "net/filter-buffer.c",
             "net/filter-mirror.c",

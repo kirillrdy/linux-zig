@@ -29,6 +29,10 @@
             .url = "git+https://gitlab.freedesktop.org/pixman/pixman.git?ref=pixman-0.46.4#9cc163c9da0fb4da430641715313d95a6ec466d9",
             .hash = "N-V-__8AAFGFLwDqH3MBb66PDaioYrGihvXKTS3FzQVque04",
         },
+        .slirp = .{
+            .url = "git+https://gitlab.freedesktop.org/slirp/libslirp.git?ref=v4.9.9#822342ad49160b59d73de802f2b93cb9d6ed0acc",
+            .hash = "N-V-__8AAD1UDAAzI3iY4oeWIlM6ydT42eaxsZffoNbIpSJd",
+        },
     },
     .paths = .{""},
 }

@@ -34,6 +34,7 @@ const commands = [_]Command{
     .{ .name = "uname", .usage = "print the kernel version", .run = uname },
     .{ .name = "uptime", .usage = "time since boot and memory use", .run = uptime },
     .{ .name = "wifi", .usage = "[name [password]] list Wi-Fi networks or join one", .run = net.wifi },
+    .{ .name = "dhcp", .usage = "[iface] get an IP address via DHCP", .run = net.dhcp },
     .{ .name = "net", .usage = "list network interfaces", .run = net.net },
     .{ .name = "ping", .usage = "host check a connection", .run = net.ping },
     .{ .name = "desktop", .usage = "[wallpaper] start the desktop-zig compositor", .run = desktop },
@@ -70,6 +71,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         print("\n", .{});
         uname(&.{});
         print("Type 'help' for the commands.\n\n", .{});
+        net.autoStart();
     }
 
     var line: [4096]u8 = undefined;

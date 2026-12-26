@@ -39,6 +39,52 @@ pub fn wifi(args: Args) void {
     keepLease(&client, lease);
 }
 
+pub fn dhcp(args: Args) void {
+    const name = if (args.len > 0) args[0] else wiredInterface() orelse return print("no Ethernet device; try `net`\n", .{});
+    if (!setUp(name)) return;
+    stopLeaseKeeper();
+    var client = Dhcp.init(name) orelse return;
+    print("asking for an address on {s}...\n", .{name});
+    const lease = for (0..5) |_| {
+        if (client.discover()) |l| break l;
+    } else return print("no answer from a DHCP server\n", .{});
+    client.apply(lease);
+    net(&.{});
+    keepLease(&client, lease);
+}
+
+/// Brings up loopback and starts background DHCP on the first wired interface.
+pub fn autoStart() void {
+    _ = setUp("lo");
+    const name = wiredInterface() orelse return;
+    const pid = linux.fork();
+    if (linux.errno(pid) != .SUCCESS or pid != 0) return;
+    _ = linux.setsid();
+    // Silence errors so boot output stays clean when no cable/DHCP is present.
+    const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    if (linux.errno(devnull) == .SUCCESS) {
+        for (0..3) |i| _ = linux.dup2(@intCast(devnull), @intCast(i));
+        if (devnull > 2) _ = linux.close(@intCast(devnull));
+    }
+    if (!setUp(name)) linux.exit_group(0);
+    var client = Dhcp.init(name) orelse linux.exit_group(0);
+    const lease = for (0..5) |_| {
+        if (client.discover()) |l| break l;
+    } else linux.exit_group(0);
+    client.apply(lease);
+    if (lease.seconds == std.math.maxInt(u32)) linux.exit_group(0);
+    var text: [16]u8 = undefined;
+    writeFile(lease_pid, std.fmt.bufPrint(&text, "{d}", .{linux.getpid()}) catch "");
+    var current = lease;
+    while (true) {
+        sleep(@as(u64, @max(current.seconds / 2, 10)) * 1000);
+        if (client.renew(current)) |fresh| {
+            client.apply(fresh);
+            current = fresh;
+        }
+    }
+}
+
 /// Lists network interfaces.
 pub fn net(_: Args) void {
     const fd = socket(linux.AF.INET, linux.SOCK.DGRAM, 0) orelse return;
@@ -247,6 +293,35 @@ fn wirelessInterface() ?[]const u8 {
         var path: [128]u8 = undefined;
         const p = std.fmt.bufPrintSentinel(&path, "/sys/class/net/{s}/phy80211", .{e.name}, 0) catch continue;
         if (linux.errno(linux.access(p, 0)) != .SUCCESS) continue;
+        @memcpy(static.name[0..e.name.len], e.name);
+        return static.name[0..e.name.len];
+    }
+    return null;
+}
+
+fn setUp(name: []const u8) bool {
+    const fd = socket(linux.AF.INET, linux.SOCK.DGRAM, 0) orelse return false;
+    defer _ = linux.close(fd);
+    var req = request(name);
+    if (!ok(name, linux.ioctl(fd, linux.SIOCGIFFLAGS, @intFromPtr(&req)))) return false;
+    req.ifru.flags.UP = true;
+    return ok(name, linux.ioctl(fd, linux.SIOCSIFFLAGS, @intFromPtr(&req)));
+}
+
+fn wiredInterface() ?[]const u8 {
+    const static = struct {
+        var name: Name = undefined;
+    };
+    const fd = linux.open("/sys/class/net", .{ .ACCMODE = .RDONLY }, 0);
+    if (linux.errno(fd) != .SUCCESS) return null;
+    defer _ = linux.close(@intCast(fd));
+    var it: shell.Entries = .{ .fd = @intCast(fd) };
+    while (it.next("/sys/class/net")) |e| {
+        if (e.name[0] == '.' or mem.eql(u8, e.name, "lo") or e.name.len >= static.name.len) continue;
+        var path_buf: [128]u8 = undefined;
+        const wireless = std.fmt.bufPrintSentinel(&path_buf, "/sys/class/net/{s}/wireless", .{e.name}, 0) catch continue;
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, wireless, 0, .{ .TYPE = true }, &st)) == .SUCCESS) continue;
         @memcpy(static.name[0..e.name.len], e.name);
         return static.name[0..e.name.len];
     }
