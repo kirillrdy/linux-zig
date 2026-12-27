@@ -21,28 +21,8 @@
             .hash = "N-V-__8AANrZWQAe7eFJljRUDELQPijmFXYyqFeK3c04q8Nd",
         },
         .desktop_zig = .{
-            .url = "https://github.com/kirillrdy/desktop-zig/archive/bafc8584b10b1f6dfc028055dfaa9216e0a5506b.tar.gz",
-            .hash = "N-V-__8AABm7JwD7Vot5O0dF3m5ohnWR1PvUsQGf1mK573Xp",
-        },
-        .wayland = .{
-            .url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
-            .hash = "N-V-__8AAA46JQABKU7sa-6xGUAN44uFsYSUS_w79UVuu7qo",
-        },
-        .wayland_protocols = .{
-            .url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
-            .hash = "N-V-__8AAOM9EQA8SyN285exZO9Ib8FLAhn4cDW7q55sCWMl",
-        },
-        .wlr_protocols = .{
-            .url = "git+https://gitlab.freedesktop.org/wlroots/wlr-protocols.git#4264185db3b7e961e7f157e1cc4fd0ab75137568",
-            .hash = "N-V-__8AABKyAQBpXwR9RQNLts35yERFRfaiIYhQV8IqjEW5",
-        },
-        .libxkbcommon = .{
-            .url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz",
-            .hash = "N-V-__8AAI1mbQAtzwFVr_mkDHDkE-Q3WTMoBGbc5FHpeEFi",
-        },
-        .vulkan_headers = .{
-            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.372.tar.gz",
-            .hash = "N-V-__8AANQijAIBk0X9h300aGBfLjcmT7qddqrSulY18wfQ",
+            .url = "git+https://github.com/kirillrdy/desktop-zig.git#10f75123f46585557cf3af8bdcf8d8794645e21f",
+            .hash = "desktop-0.1.0-kL8heLQJKQBzy20SX4izYWZMG-fBmjJ3LrZ6lccva9hv",
         },
         .adwaita_fonts = .{
             .url = "https://download.gnome.org/sources/adwaita-fonts/51/adwaita-fonts-51.0.tar.xz",
@@ -57,16 +37,16 @@
             .hash = "N-V-__8AAJ2zQgClfH6xXskc5AbOSJORHz42XpIzT7AgZ9IG",
         },
         .terminal_zig = .{
-            .url = "git+https://github.com/kirillrdy/terminal-zig.git#f433002888d59646a025efcb5848477f61dd775e",
-            .hash = "terminal-0.1.0-k_XgDjFrBQD0EYwPn9N9DTKZV5F0WS0UcZVUM8ByRkhH",
+            .url = "git+https://github.com/kirillrdy/terminal-zig.git#7dc1632e611514a1b3d3dfe02edc6b6458e846a3",
+            .hash = "terminal-0.1.0-k_XgDlltBQCyW8K2gnF2jAxFBJtvxID-LAKo27OY6TXH",
         },
         .browser_zig = .{
-            .url = "git+https://github.com/kirillrdy/browser-zig.git#49b0fc1b2979d9f6b018df69198d952e7d4e8c4d",
-            .hash = "browser-0.1.0-9yyRCAP3OwBKFxzS5lff-bjmvwH5-EOHmg_6ViYZbGzr",
+            .url = "git+https://github.com/kirillrdy/browser-zig.git#2be44f6cbc885d8be9a4662bd390b966d670f59f",
+            .hash = "browser-0.1.0-9yyRCBY-XwCGkS_lP3VPJFTPSBd_uSDVA1LuNJixmyqN",
         },
         .editor_zig = .{
-            .url = "git+https://github.com/kirillrdy/editor-zig.git#fcf3e1abe9c65b35f4fb3497ad5e4f7641293a45",
-            .hash = "zvi-0.1.0-kj2rDEodBwDoIvrjfFFhikWJ74rtw8a70HJZx7HaZ-Xr",
+            .url = "git+https://github.com/kirillrdy/editor-zig.git#b4afeb4a6c1f6f84baf8efb0eeffe3e6164b6791",
+            .hash = "editor-0.1.0-kj2rDKMfBwBA9QU-MUu4TQvDBQz9s4LI2abh0ZOlyX6q",
         },
         .zig_linux = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",

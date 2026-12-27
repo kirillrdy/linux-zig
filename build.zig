@@ -1105,7 +1105,7 @@ const Kernel = struct {
 
     fn addDesktopStep(k: *Kernel, bundle: desktop.Bundle) void {
         const b = k.b;
-        const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal, browser and zvi into zig-out/bin");
+        const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal, browser and editor into zig-out/bin");
         for ([_]*Build.Step.Compile{ bundle.exe, bundle.dbus, bundle.terminal, bundle.browser, bundle.editor }) |art|
             step.dependOn(&b.addInstallArtifact(art, .{}).step);
     }

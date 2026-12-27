@@ -8,7 +8,7 @@ Linux 7.4 (`x86_64`) and a self-hosted live image built entirely with `zig build
 zig build             # kernel -> zig-out/boot/
 zig build run         # build QEMU (or pass -Dqemu=...) and boot into shell
 zig build usb         # bootable UEFI USB image -> zig-out/usb.img
-zig build desktop     # static desktop-zig, dbus-broker, terminal, browser, zvi
+zig build desktop     # static desktop-zig, dbus-broker, terminal, browser, editor
 zig build defconfig   # write .config (one is included); also olddefconfig/oldconfig/allnoconfig
 ```
 
@@ -16,7 +16,7 @@ Run `zig build --help` for options (`-Dqemu=`, `-Ddisplay=`, `-Dappend=`).
 
 ## Guest Environment
 
-Boots into a shell as `user` (UID 1000) with DHCP and `dbus-broker` running. Bundles static `desktop-zig` (software Vulkan), `terminal-zig`, `browser-zig`, `editor-zig` (`zvi`), `zig` 0.17.1, and `git` 2.98.0.
+Boots into a shell as `user` (UID 1000) with DHCP and `dbus-broker` running. Bundles static `desktop-zig` (software Vulkan), `terminal-zig`, `browser-zig`, `editor-zig`, `zig` 0.17.1, and `git` 2.98.0.
 
 The root filesystem is a read-only EROFS image: a virtio disk in QEMU, the second partition on USB (keep the stick plugged in). `/home`, `/root`, `/run` and `/tmp` are in RAM. The only initrd is the Wi-Fi firmware on USB.
 
