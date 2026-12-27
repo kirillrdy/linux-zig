@@ -79,32 +79,10 @@ pub fn build(b: *Build) void {
     const bundle = desktop.build(b, desktop_target, k.kbtool);
     k.addDesktopStep(bundle);
     const git_bundle = git.build(b, musl_target);
-    const cpio_tool = b.addExecutable(.{
-        .name = "cpio",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/cpio.zig"),
-            .target = b.graph.host,
-            .optimize = .fast,
-        }),
-    });
-
-    const zig_dep = b.dependency("zig_linux", .{});
-    const zig_cpio = packCpio(b, cpio_tool, "pack zig initrd", "zig.cpio.gz", &.{
-        .{ "/usr/bin/zig", zig_dep.path("zig") },
-    }, &.{.{ "/bin/zig", "/usr/bin/zig" }}, &.{
-        .{ "/usr/lib/zig", zig_dep.path("lib") },
-    }, &.{});
-
-    const adwaita_icons_dep = b.dependency("adwaita_icons", .{});
-    const icons_cpio = packCpio(b, cpio_tool, "pack adwaita icons", "adwaita-icons.cpio.gz", &.{
-        .{ "0644:/usr/share/icons/Adwaita/index.theme", adwaita_icons_dep.path("index.theme") },
-    }, &.{}, &.{
-        .{ "/usr/share/icons/Adwaita", adwaita_icons_dep.path("Adwaita") },
-    }, &.{});
-
-    const base_cpio = k.buildBaseInitrd(cpio_tool, bundle, git_bundle);
-    k.addRunStep(bzimage, cpio_tool, &.{ base_cpio, zig_cpio, icons_cpio }, qemu, display, append);
-    k.addUsbStep(bzimage, cpio_tool, musl_target, &.{ base_cpio, zig_cpio, icons_cpio }, append);
+    const firmware = k.fetchFirmware();
+    const root = k.buildRootImage(bundle, git_bundle, wpa.build(b, musl_target), firmware);
+    k.addRunStep(bzimage, root, qemu, display, append);
+    k.addUsbStep(bzimage, root, firmware, append);
 }
 
 fn addKbtool(b: *Build, optimize: std.builtin.OptimizeMode) *Build.Step.Compile {
@@ -768,15 +746,22 @@ const Kernel = struct {
         t.text("certs/blacklist_hash_list", "NULL\n");
 
         if (c.enabled("BLK_DEV_INITRD")) {
-            const run = b.addRunArtifact(k.hostTool("gen_init_cpio", &.{"scripts/gen_init_cpio.c"}, &.{}, &.{}));
-            run.addArgs(&.{ "-t", "0", "-o" });
-            t.put("usr/initramfs_inc_data", run.addOutputFileArg2("initramfs_inc_data", .{}));
-            run.addFileArg(k.src("usr/default_cpio_list"));
+            t.put("usr/initramfs_inc_data", k.initramfs(k.src("usr/default_cpio_list"), null, "initramfs_inc_data"));
         }
 
         const uts = b.fmt("#define UTS_VERSION \"{s}\"\n", .{k.utsVersion()});
         t.text("init/utsversion-tmp.h", uts);
         t.text("include/generated/utsversion.h", uts);
+    }
+
+    /// Files in the list are relative to `dir`.
+    fn initramfs(k: *Kernel, list: LazyPath, dir: ?LazyPath, name: []const u8) LazyPath {
+        const run = k.b.addRunArtifact(k.hostTool("gen_init_cpio", &.{"scripts/gen_init_cpio.c"}, &.{}, &.{}));
+        if (dir) |d| run.setCwd(d);
+        run.addArgs(&.{ "-t", "0", "-o" });
+        const out = run.addOutputFileArg2(name, .{});
+        run.addFileArg(list);
+        return out;
     }
 
     fn utsVersion(k: *Kernel) []const u8 {
@@ -1191,7 +1176,18 @@ const Kernel = struct {
             step.dependOn(&b.addInstallArtifact(art, .{}).step);
     }
 
-    fn buildBaseInitrd(k: *Kernel, cpio_tool: *Build.Step.Compile, bundle: desktop.Bundle, git_bundle: git.Bundle) LazyPath {
+    fn fetchFirmware(k: *Kernel) LazyPath {
+        const files = k.b.addWriteFiles();
+        for (wifi_firmware) |f| {
+            const fetch = k.tool("fetch");
+            fetch.setName(k.b.fmt("fetch {s}", .{f[0]}));
+            _ = files.addCopyFile(fetch.addOutputFileArg2(f[0], .{}), f[0]);
+            fetch.addArgs(&.{ k.b.fmt("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/intel/iwlwifi/{s}", .{f[0]}), f[1] });
+        }
+        return files.getDirectory();
+    }
+
+    fn buildRootImage(k: *Kernel, bundle: desktop.Bundle, git_bundle: git.Bundle, wpa_supplicant: *Build.Step.Compile, firmware: LazyPath) LazyPath {
         const b = k.b;
         const init_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .baseline });
         const init_exe = b.addExecutable(.{
@@ -1237,8 +1233,8 @@ const Kernel = struct {
             \\
         );
 
-        var files: std.ArrayList(File) = .empty;
-        files.appendSlice(b.allocator, &.{
+        const icons = b.dependency("adwaita_icons", .{});
+        const files = [_]File{
             .{ "/init", init_exe.getEmittedBin() },
             .{ "4755:/bin/sudo", sudo_exe.getEmittedBin() },
             .{ "0644:/etc/passwd", passwd },
@@ -1247,21 +1243,41 @@ const Kernel = struct {
             .{ "0644:/etc/gitconfig", gitconfig },
             .{ "/usr/bin/git", git_bundle.git.getEmittedBin() },
             .{ "/usr/libexec/git-core/git-remote-https", git_bundle.remote_https.getEmittedBin() },
-        }) catch @panic("OOM");
-        files.appendSlice(b.allocator, bundle.files) catch @panic("OOM");
-
-        var symlinks: std.ArrayList(Symlink) = .empty;
-        symlinks.appendSlice(b.allocator, &.{
+            .{ "/bin/wpa_supplicant", wpa_supplicant.getEmittedBin() },
+            .{ "0644:/usr/share/icons/Adwaita/index.theme", icons.path("index.theme") },
+        };
+        const symlinks = [_]Symlink{
+            .{ "/sbin/init", "/init" },
+            .{ "/etc/resolv.conf", "/run/resolv.conf" },
             .{ "/bin/git", "/usr/bin/git" },
+            .{ "/bin/zig", "/usr/lib/zig/zig" },
             .{ "/usr/libexec/git-core/git", "/usr/bin/git" },
             .{ "/usr/libexec/git-core/git-remote-http", "/usr/libexec/git-core/git-remote-https" },
-        }) catch @panic("OOM");
-        symlinks.appendSlice(b.allocator, bundle.symlinks) catch @panic("OOM");
+        };
+        const trees = [_]File{
+            .{ "/lib/firmware", firmware },
+            .{ "/usr/lib/zig", b.dependency("zig_linux", .{}).path("") },
+            .{ "/usr/share/icons/Adwaita", icons.path("Adwaita") },
+        };
 
-        return packCpio(b, cpio_tool, "pack base initrd", "base.cpio.gz", files.items, symlinks.items, &.{}, &.{"nod:0600:5:1:/dev/console"});
+        const run = b.addRunArtifact(b.addExecutable(.{
+            .name = "erofs",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/erofs.zig"),
+                .target = b.graph.host,
+                .optimize = .fast,
+            }),
+        }));
+        run.setName("root.erofs");
+        const image = run.addOutputFileArg2("root.erofs", .{});
+        for ([_][]const u8{ "dev", "home", "proc", "root", "run", "sys", "tmp" }) |dir| run.addArg(b.fmt("dir:/{s}", .{dir}));
+        for ([_][]const File{ &files, bundle.files }) |list| for (list) |f| run.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}) });
+        for ([_][]const Symlink{ &symlinks, bundle.symlinks }) |list| for (list) |s| run.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
+        for (trees) |t| run.addDirectoryArg2(t[1], .{ .prefix = b.fmt("tree:{s}=", .{t[0]}) });
+        return image;
     }
 
-    fn addRunStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, initrd_parts: []const LazyPath, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
+    fn addRunStep(k: *Kernel, bzimage: LazyPath, root: LazyPath, qemu_path: ?[]const u8, display: ?[]const u8, append: []const u8) void {
         const b = k.b;
 
         const qemu_dir = b.root.join(b.allocator, "qemu") catch @panic("OOM");
@@ -1298,18 +1314,18 @@ const Kernel = struct {
             "-kernel",
         });
         qemu.addFileArg(bzimage);
-        qemu.addArg("-initrd");
-        qemu.addFileArg(concatCpio(b, cpio_tool, initrd_parts));
-        qemu.addArgs(&.{ "-append", b.fmt("console=ttyS0 panic=-1 {s}", .{append}) });
+        qemu.addArg("-drive");
+        qemu.addFileArg2(root, .{ .prefix = "if=virtio,format=raw,readonly=on,file=" });
+        qemu.addArgs(&.{ "-append", b.fmt("root=/dev/vda rootfstype=erofs console=ttyS0 panic=-1 {s}", .{append}) });
         qemu.stdio = .inherit;
         if (qemu_path == null) qemu.step.dependOn(&build_qemu.step);
         b.step("run", "Boot the kernel in QEMU into a small shell").dependOn(&qemu.step);
     }
 
-    fn addUsbStep(k: *Kernel, bzimage: LazyPath, cpio_tool: *Build.Step.Compile, musl_target: Build.ResolvedTarget, initrd_parts: []const LazyPath, append: []const u8) void {
+    fn addUsbStep(k: *Kernel, bzimage: LazyPath, root: LazyPath, firmware: LazyPath, append: []const u8) void {
         const b = k.b;
         const step = b.step("usb", "Write zig-out/usb.img, a bootable USB stick image for UEFI machines");
-        for ([_][]const u8{ "EFI_STUB", "BLK_DEV_INITRD", "DRM_EFIDRM", "FRAMEBUFFER_CONSOLE" }) |name| {
+        for ([_][]const u8{ "EFI_STUB", "BLK_DEV_INITRD", "EROFS_FS", "DRM_EFIDRM", "FRAMEBUFFER_CONSOLE" }) |name| {
             if (!k.config.enabled(name)) step.dependOn(&b.addFail(b.fmt("the USB image needs CONFIG_{s}=y", .{name})).step);
         }
 
@@ -1321,16 +1337,11 @@ const Kernel = struct {
                 .optimize = .small,
             }),
         });
-        var wifi_files: [1 + wifi_firmware.len]File = undefined;
-        wifi_files[0] = .{ "/bin/wpa_supplicant", wpa.build(b, musl_target).getEmittedBin() };
-        for (wifi_firmware, 1..) |f, i| {
-            const fetch = k.tool("fetch");
-            fetch.setName(b.fmt("fetch {s}", .{f[0]}));
-            wifi_files[i] = .{ b.fmt("0644:/lib/firmware/{s}", .{f[0]}), fetch.addOutputFileArg2(f[0], .{}) };
-            fetch.addArgs(&.{ b.fmt("https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/intel/iwlwifi/{s}", .{f[0]}), f[1] });
-        }
-        const wifi_cpio = packCpio(b, cpio_tool, "pack wifi initrd", "wifi.cpio.gz", &wifi_files, &.{}, &.{}, &.{});
-        const usb_parts = mem.concat(b.allocator, LazyPath, &.{ initrd_parts, &.{wifi_cpio} }) catch @panic("OOM");
+
+        var list: std.ArrayList(u8) = .empty;
+        list.appendSlice(b.allocator, "dir /lib 0755 0 0\ndir /lib/firmware 0755 0 0\n") catch @panic("OOM");
+        for (wifi_firmware) |f| list.print(b.allocator, "file /lib/firmware/{s} {s} 0644 0 0\n", .{ f[0], f[0] }) catch @panic("OOM");
+        const initrd = k.initramfs(b.addWriteFiles().add("firmware.list", list.items), firmware, "firmware.cpio");
 
         const usbimage = b.addExecutable(.{
             .name = "usbimage",
@@ -1340,47 +1351,18 @@ const Kernel = struct {
                 .optimize = .fast,
             }),
         });
-        const cmdline = b.addWriteFiles().add("cmdline.txt", b.fmt("console=tty0 earlycon=efifb nomodeset {s}\n", .{append}));
+        const cmdline = b.addWriteFiles().add("cmdline.txt", b.fmt("root=PARTUUID=756e696c-2d78-697a-6700-004080000002 rootfstype=erofs rootwait console=tty0 earlycon=efifb nomodeset {s}\n", .{append}));
 
         const run = b.addRunArtifact(usbimage);
         run.setName("usb.img");
         const out = run.addOutputFileArg2("usb.img", .{});
+        run.addFileArg(root);
         for ([_]struct { []const u8, LazyPath }{
             .{ "EFI/BOOT/BOOTX64.EFI=", loader.getEmittedBin() },
             .{ "LINUX.EFI=", bzimage },
-            .{ "INITRD.IMG=", concatCpio(b, cpio_tool, usb_parts) },
+            .{ "INITRD.IMG=", initrd },
             .{ "CMDLINE.TXT=", cmdline },
         }) |f| run.addPrefixedFileArg(f[0], f[1]);
         step.dependOn(&b.addInstallFile(out, "usb.img").step);
     }
 };
-
-fn packCpio(
-    b: *Build,
-    cpio_tool: *Build.Step.Compile,
-    name: []const u8,
-    out_name: []const u8,
-    files: []const desktop.File,
-    symlinks: []const desktop.Symlink,
-    trees: []const desktop.File,
-    extra_args: []const []const u8,
-) LazyPath {
-    const run = b.addRunArtifact(cpio_tool);
-    run.setName(name);
-    run.addArg("pack");
-    const out = run.addOutputFileArg2(out_name, .{});
-    run.addArgs(extra_args);
-    for (files) |f| run.addFileArg2(f[1], .{ .prefix = b.fmt("{s}=", .{f[0]}) });
-    for (symlinks) |s| run.addArg(b.fmt("{s}->{s}", .{ s[0], s[1] }));
-    for (trees) |t| run.addDirectoryArg2(t[1], .{ .prefix = b.fmt("tree:{s}=", .{t[0]}) });
-    return out;
-}
-
-fn concatCpio(b: *Build, cpio_tool: *Build.Step.Compile, parts: []const LazyPath) LazyPath {
-    const run = b.addRunArtifact(cpio_tool);
-    run.setName("merge initrd");
-    run.addArg("concat");
-    const out = run.addOutputFileArg2("initrd.cpio.gz", .{});
-    for (parts) |p| run.addFileArg(p);
-    return out;
-}

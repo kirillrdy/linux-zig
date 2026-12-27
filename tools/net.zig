@@ -435,7 +435,6 @@ const Dhcp = struct {
             if (err != .SUCCESS and err != .EXIST) print("default route: {t}\n", .{err});
         }
         if (lease.dns) |dns| {
-            _ = linux.mkdir("/etc", 0o755);
             var text: [64]u8 = undefined;
             writeFile("/etc/resolv.conf", std.fmt.bufPrint(&text, "nameserver {f}\n", .{dotted(dns)}) catch return);
         }

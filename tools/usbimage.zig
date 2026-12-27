@@ -24,26 +24,37 @@ var arena: mem.Allocator = undefined;
 pub fn main(init: std.process.Init) !void {
     arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 3) fatal("usage: usbimage out path-on-volume=file...", .{});
+    if (args.len < 4) fatal("usage: usbimage out root-image path-on-volume=file...", .{});
 
     var root: Node = .{ .name = @splat(' '), .children = .empty };
     var content: usize = 0;
-    for (args[2..]) |arg| {
+    for (args[3..]) |arg| {
         const eq = mem.indexOfScalar(u8, arg, '=') orelse fatal("no '=' in {s}", .{arg});
         const path = arg[eq + 1 ..];
-        const data = Io.Dir.cwd().readFileAlloc(init.io, path, arena, .unlimited) catch |err| fatal("{s}: {t}", .{ path, err });
+        const data = readFile(init.io, path);
         try add(&root, arg[0..eq], data);
         content += data.len;
     }
 
     const volume_size: u32 = @intCast(mem.alignForward(usize, @max(min_volume, content / sector * 5 / 4 + 32 * mib), mib));
-    const image = try arena.alloc(u8, (first + volume_size + mib) * sector);
+    const root_image = readFile(init.io, args[2]);
+    const root_start = first + volume_size;
+    const root_size = mem.alignForward(usize, root_image.len, mib * sector) / sector;
+    const image = try arena.alloc(u8, (root_start + root_size + mib) * sector);
     @memset(image, 0);
-    writePartitionTable(image, first + volume_size - 1);
+    @memcpy(image[root_start * sector ..][0..root_image.len], root_image);
+    writePartitionTable(image, &.{
+        .{ .name = "linux-zig", .type = efi_system, .first = first, .last = root_start - 1 },
+        .{ .name = "root", .type = linux_data, .first = root_start, .last = root_start + root_size - 1 },
+    });
     var volume: Volume = .init(image[first * sector ..][0 .. volume_size * sector]);
     _ = try volume.addDirectory(&root, null);
     volume.finish();
     try Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = image });
+}
+
+fn readFile(io: Io, path: []const u8) []const u8 {
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |err| fatal("{s}: {t}", .{ path, err });
 }
 
 fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
@@ -88,7 +99,12 @@ fn put(comptime T: type, out: []u8, at: usize, value: T) void {
     mem.writeInt(T, out[at..][0..@sizeOf(T)], value, .little);
 }
 
-fn writePartitionTable(image: []u8, last: u64) void {
+const efi_system: [16]u8 = .{ 0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b };
+const linux_data: [16]u8 = .{ 0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4 };
+
+const Partition = struct { name: []const u8, type: [16]u8, first: u64, last: u64 };
+
+fn writePartitionTable(image: []u8, partitions: []const Partition) void {
     const total: u64 = image.len / sector;
     const entries_size = 128 * 128;
     const entries_sectors = entries_size / sector;
@@ -102,11 +118,15 @@ fn writePartitionTable(image: []u8, last: u64) void {
     put(u16, image, 510, 0xaa55);
 
     const entries = image[2 * sector ..][0..entries_size];
-    entries[0..16].* = .{ 0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b };
-    entries[16..32].* = "linux-zig\x00\x00\x40\x80\x00\x00\x01".*;
-    put(u64, entries, 32, first);
-    put(u64, entries, 40, last);
-    for ("linux-zig", 0..) |c, i| entries[56 + 2 * i] = c;
+    for (partitions, 0..) |p, n| {
+        const slot = entries[n * 128 ..][0..128];
+        slot[0..16].* = p.type;
+        slot[16..32].* = "linux-zig\x00\x00\x40\x80\x00\x00\x00".*;
+        slot[31] = @intCast(n + 1);
+        put(u64, slot, 32, p.first);
+        put(u64, slot, 40, p.last);
+        for (p.name, 0..) |c, i| slot[56 + 2 * i] = c;
+    }
     @memcpy(image[@intCast((total - 1 - entries_sectors) * sector)..][0..entries_size], entries);
 
     for ([_][3]u64{

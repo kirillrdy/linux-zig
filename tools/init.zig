@@ -56,20 +56,18 @@ fn runInit() noreturn {
     for ([_][4][:0]const u8{
         .{ "proc", "/proc", "proc", "" },
         .{ "sysfs", "/sys", "sysfs", "" },
-        .{ "devtmpfs", "/dev", "devtmpfs", "" },
         .{ "devpts", "/dev/pts", "devpts", "mode=0620,ptmxmode=0666" },
-        .{ "tmpfs", "/tmp", "tmpfs", "" },
-        .{ "tmpfs", "/run", "tmpfs", "" },
+        .{ "tmpfs", "/tmp", "tmpfs", "mode=1777" },
+        .{ "tmpfs", "/run", "tmpfs", "mode=0755" },
+        .{ "tmpfs", "/home", "tmpfs", "mode=0755" },
+        .{ "tmpfs", "/root", "tmpfs", "mode=0700" },
     }) |m| {
         _ = linux.mkdir(m[1], 0o755);
         const data: usize = if (m[3].len > 0) @intFromPtr(m[3].ptr) else 0;
         _ = ok(m[1], linux.mount(m[0], m[1], m[2], 0, data));
     }
-    _ = linux.chmod("/tmp", 0o1777);
     _ = linux.chmod("/dev/ptmx", 0o666);
 
-    _ = linux.mkdir("/root", 0o700);
-    _ = linux.mkdir("/home", 0o755);
     _ = linux.mkdir("/home/user", 0o755);
     _ = linux.chown("/home/user", user_uid, user_gid);
     _ = linux.mkdir("/run/dbus", 0o755);

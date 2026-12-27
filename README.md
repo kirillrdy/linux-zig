@@ -18,6 +18,8 @@ Run `zig build --help` for options (`-Dqemu=`, `-Ddisplay=`, `-Dappend=`).
 
 Boots into a shell as `user` (UID 1000) with DHCP and `dbus-broker` running. Bundles static `desktop-zig` (software Vulkan), `terminal-zig`, `browser-zig`, `editor-zig` (`zvi`), `zig` 0.17.1, and `git` 2.98.0.
 
+The root filesystem is a read-only EROFS image: a virtio disk in QEMU, the second partition on USB (keep the stick plugged in). `/home`, `/root`, `/run` and `/tmp` are in RAM. The only initrd is the Wi-Fi firmware on USB.
+
 - `desktop` — start the Wayland compositor (in QEMU, connect VNC to `127.0.0.1:5900`, or pass `-Dqemu=/path/to/qemu -Ddisplay=gtk`)
 - `sudo <cmd>` — privileged commands (`wifi`, `dhcp`, `mount`, `poweroff`, `reboot`)
 - `exit` / Ctrl-D ends the VM; Ctrl-A X kills QEMU
