@@ -5,7 +5,7 @@ Linux 7.4 (`x86_64`) and a self-hosted live image built entirely with `zig build
 ## Usage
 
 ```sh
-zig build             # kernel + modules -> zig-out/boot/, zig-out/lib/modules/
+zig build             # kernel -> zig-out/boot/
 zig build run         # build QEMU (or pass -Dqemu=...) and boot into shell
 zig build usb         # bootable UEFI USB image -> zig-out/usb.img
 zig build desktop     # static desktop-zig, dbus-broker, terminal, browser, zvi
@@ -35,5 +35,5 @@ sudo dd if=zig-out/usb.img of=/dev/sdX bs=4M conv=fsync status=progress
 ## Limits
 
 - `x86_64` and gzip compression only.
-- Unsupported (rejected): LTO, Rust, BTF, module signing, `MODVERSIONS`, Xen, embedded certs/initramfs.
+- Unsupported (rejected): LTO, Rust, BTF, loadable modules, Xen, embedded certs/initramfs.
 - Config or generated-header changes rebuild everything; check-only Kbuild targets are skipped.

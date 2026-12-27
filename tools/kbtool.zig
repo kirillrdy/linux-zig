@@ -16,7 +16,6 @@ const Command = enum {
     zoffset,
     pasyms,
     bzimage,
-    modinfo,
     @"regdb-certs",
     inplace,
     kallsyms,
@@ -55,7 +54,6 @@ pub fn main(init: std.process.Init) !void {
         }),
         .pasyms => try pasyms(rest),
         .bzimage => try bzimage(rest),
-        .modinfo => try modinfo(rest),
         .@"regdb-certs" => try regdbCerts(rest),
         .inplace => try inplace(rest),
         .kallsyms => try kallsyms(rest),
@@ -672,28 +670,6 @@ fn bzimage(args: []const []const u8) !void {
     try write(args[2], out.items);
 }
 
-fn modinfo(args: []const []const u8) !void {
-    const e = try Elf.open(args[0]);
-    const info = for (try e.sections()) |s| {
-        if (mem.eql(u8, s.name, ".modinfo")) break e.data[@intCast(s.offset)..][0..@intCast(s.size)];
-    } else fatal("{s}: no .modinfo", .{args[0]});
-    try write(args[1], info);
-    var out: std.ArrayList(u8) = .empty;
-    var last: []const u8 = "";
-    var it = mem.splitScalar(u8, info, 0);
-    while (it.next()) |entry| {
-        const eq = mem.indexOfScalar(u8, entry, '=') orelse continue;
-        if (!mem.endsWith(u8, entry[0..eq], ".file")) continue;
-        var files = mem.tokenizeScalar(u8, entry[eq + 1 ..], ' ');
-        while (files.next()) |f| {
-            if (mem.eql(u8, f, last)) continue;
-            last = f;
-            try out.print(arena, "kernel/{s}.ko\n", .{f});
-        }
-    }
-    try write(args[2], out.items);
-}
-
 fn regdbCerts(args: []const []const u8) !void {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "#include \"reg.h\"\nconst u8 shipped_regdb_certs[] = {\n\n");
@@ -703,32 +679,16 @@ fn regdbCerts(args: []const []const u8) !void {
 }
 
 fn modpost(args: []const []const u8) !void {
-    const split = for (args, 0..) |a, i| {
-        if (mem.eql(u8, a, "--")) break i;
-    } else fatal("modpost: missing --", .{});
     var dir = try Io.Dir.cwd().createDirPathOpen(io, args[0], .{});
     defer dir.close(io);
-    var order: std.ArrayList(u8) = .empty;
     try dir.symLink(io, args[2], "vmlinux.o", .{});
-    var i = split + 1;
-    while (i + 1 < args.len) : (i += 2) {
-        if (std.fs.path.dirname(args[i])) |d| try dir.createDirPath(io, d);
-        try dir.symLink(io, args[i + 1], args[i], .{});
-        try order.print(arena, "{s}\n", .{args[i]});
-    }
-    try dir.writeFile(io, .{ .sub_path = "modules.order", .data = order.items });
-
-    const argv = try mem.concat(arena, []const u8, &.{
-        args[1..2], args[3..split], &.{ "-o", "Module.symvers", "-T", "modules.order", "vmlinux.o" },
-    });
+    const argv = try mem.concat(arena, []const u8, &.{ args[1..2], args[3..], &.{ "-o", "Module.symvers", "vmlinux.o" } });
     var child = try std.process.spawn(io, .{ .argv = argv, .cwd = .{ .dir = dir }, .stdin = .ignore });
     switch (try child.wait(io)) {
         .exited => |code| if (code != 0) fatal("modpost exited with {d}", .{code}),
         else => fatal("modpost crashed", .{}),
     }
     try dir.deleteFile(io, "vmlinux.o");
-    i = split + 1;
-    while (i + 1 < args.len) : (i += 2) try dir.deleteFile(io, args[i]);
 }
 
 const Oid = struct {

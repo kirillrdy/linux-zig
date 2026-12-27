@@ -205,11 +205,10 @@ const Kernel = struct {
         if (!c.enabled("KERNEL_GZIP")) return "only CONFIG_KERNEL_GZIP is supported as kernel compression";
         if (!c.enabled("KALLSYMS")) return "CONFIG_KALLSYMS is required";
         for ([_][]const u8{
-            "MODVERSIONS",                    "LTO_CLANG",              "DEBUG_INFO_BTF",           "RUST",
-            "MODULE_SIG",                     "TRIM_UNUSED_KSYMS",      "X86_X32_ABI",              "XEN",
-            "IMA_APPRAISE_MODSIG",            "SYSTEM_REVOCATION_LIST", "BUILTIN_MODULE_RANGES",    "GENERIC_BUILTIN_DTB",
-            "ARCH_WANTS_PRE_LINK_VMLINUX",    "KLP_BUILD",              "SYSTEM_EXTRA_CERTIFICATE", "EFI_SBAT",
-            "FTRACE_MCOUNT_USE_RECORDMCOUNT",
+            "MODULES",                "LTO_CLANG",                "DEBUG_INFO_BTF",      "RUST",
+            "TRIM_UNUSED_KSYMS",      "X86_X32_ABI",              "XEN",                 "IMA_APPRAISE_MODSIG",
+            "SYSTEM_REVOCATION_LIST", "BUILTIN_MODULE_RANGES",    "GENERIC_BUILTIN_DTB", "ARCH_WANTS_PRE_LINK_VMLINUX",
+            "KLP_BUILD",              "SYSTEM_EXTRA_CERTIFICATE", "EFI_SBAT",            "FTRACE_MCOUNT_USE_RECORDMCOUNT",
         }) |name| if (c.enabled(name)) return k.b.fmt("CONFIG_{s} is not supported by this build", .{name});
         for ([_][]const u8{ "SYSTEM_TRUSTED_KEYS", "INITRAMFS_SOURCE", "SYSTEM_BLACKLIST_HASH_LIST", "CFG80211_EXTRA_REGDB_KEYDIR" }) |name|
             if (c.string(k.b.allocator, name).len > 0) return k.b.fmt("CONFIG_{s} must be empty", .{name});
@@ -384,16 +383,22 @@ const Kernel = struct {
         parser.addImport("c", headers.createModule());
         conf.root_module.addObject(b.addObject(.{ .name = "kconfig", .root_module = parser }));
         const zig = b.graph.zig_exe;
+        const arch_defconfig = k.b.pathJoin(&.{ k.srctree, "arch/x86/configs/x86_64_defconfig" });
+        const defconfig = b.addWriteFiles().add("defconfig", b.fmt("{s}\n# CONFIG_MODULES is not set\nCONFIG_EROFS_FS=y\n", .{
+            std.Io.Dir.cwd().readFileAlloc(b.graph.io, arch_defconfig, b.allocator, .unlimited) catch |err|
+                std.debug.panic("{s}: {t}", .{ arch_defconfig, err }),
+        }));
         const cc_version = mem.trim(u8, mem.sliceTo(b.run(&.{ zig, "clang", "--version" }), '\n'), " ");
         for ([_][3][]const u8{
-            .{ "defconfig", "--defconfig=arch/x86/configs/x86_64_defconfig", "Write .config with the x86_64 defaults" },
+            .{ "defconfig", "--defconfig=", "Write .config with the x86_64 defaults" },
             .{ "olddefconfig", "--olddefconfig", "Complete .config after editing it" },
             .{ "oldconfig", "--oldconfig", "Complete .config, asking about new options" },
             .{ "allnoconfig", "--allnoconfig", "Write .config with as little as possible" },
         }) |s| {
             const run = b.addRunArtifact(conf);
             run.setName(s[0]);
-            run.addArgs(&.{ s[1], "Kconfig" });
+            if (mem.endsWith(u8, s[1], "=")) run.addFileArg2(defconfig, .{ .prefix = s[1], .make_absolute = true }) else run.addArg(s[1]);
+            run.addArg("Kconfig");
             run.setCwd(.{ .cwd_relative = k.objtree });
             for ([_][2][]const u8{
                 .{ "srctree", k.srctree },
@@ -794,8 +799,7 @@ const Kernel = struct {
         k.buildRealmode(&images, relocs);
 
         const vmlinux_o = k.linkVmlinuxObject(&images);
-        const post = k.modpost(vmlinux_o, &images);
-        const vmlinux = k.linkVmlinux(vmlinux_o, post);
+        const vmlinux = k.linkVmlinux(vmlinux_o, k.modpost(vmlinux_o));
         const bzimage = k.buildBzImage(vmlinux.file, relocs);
 
         const stripped = k.tool("strip");
@@ -803,22 +807,13 @@ const Kernel = struct {
         const vmlinux_out = stripped.addOutputFileArg2("vmlinux", .{});
         stripped.addArgs(&.{ "sections", ".modinfo", ".rel*" });
 
-        const info = k.tool("modinfo");
-        info.addFileArg(vmlinux.file);
-        const modinfo = info.addOutputFileArg2("modules.builtin.modinfo", .{});
-        const builtin = info.addOutputFileArg2("modules.builtin", .{});
-
         const install = b.getInstallStep();
-        const modules = b.fmt("lib/modules/{s}", .{k.release});
         for ([_]struct { LazyPath, []const u8 }{
             .{ bzimage, "boot/bzImage" },
             .{ vmlinux_out, "boot/vmlinux" },
             .{ vmlinux.map, "boot/System.map" },
             .{ b.path(".config"), "boot/config" },
-            .{ modinfo, b.fmt("{s}/modules.builtin.modinfo", .{modules}) },
-            .{ builtin, b.fmt("{s}/modules.builtin", .{modules}) },
         }) |f| install.dependOn(&b.addInstallFile(f[0], f[1]).step);
-        k.linkModules(post, modules);
         return bzimage;
     }
 
@@ -921,7 +916,7 @@ const Kernel = struct {
         return .{ .object = object_file, .map = map };
     }
 
-    fn linkVmlinux(k: *Kernel, vmlinux_o: LazyPath, post: Modpost) struct { file: LazyPath, map: LazyPath } {
+    fn linkVmlinux(k: *Kernel, vmlinux_o: LazyPath, exports: LazyPath) struct { file: LazyPath, map: LazyPath } {
         const b = k.b;
         const c = k.config;
         const exe = k.hostTool("kallsyms", &.{
@@ -930,9 +925,9 @@ const Kernel = struct {
 
         var m = k.kbuild.enter(&k.kbuild.top, "arch/x86/kernel");
         const lds = k.linkerScript(&m, "arch/x86/kernel/vmlinux.lds", &.{&k.gen});
-        const export_info = k.kbuild.final(".vmlinux.export.o", false);
+        const export_info = k.kbuild.final(".vmlinux.export.o");
         var export_o = k.clang("CC .vmlinux.export.o", export_info.flags, &.{"-c"}, .{
-            .generated = post.dir.path(b, ".vmlinux.export.c"),
+            .generated = exports,
         }, "vmlinux.export.o", &.{&k.gen});
         if (export_info.objtool.len > 0) export_o = k.runObjtool(export_info.objtool, export_o, "vmlinux.export.o");
         var init = k.kbuild.enter(&k.kbuild.top, "init");
@@ -1084,16 +1079,9 @@ const Kernel = struct {
         return image.addOutputFileArg2("bzImage", .{});
     }
 
-    const Modpost = struct {
-        dir: LazyPath,
-        symvers: LazyPath,
-        objects: []const LazyPath,
-    };
-
-    fn modpost(k: *Kernel, vmlinux_o: LazyPath, images: *Tree) Modpost {
+    /// Checks vmlinux and generates its table of exported symbols.
+    fn modpost(k: *Kernel, vmlinux_o: LazyPath) LazyPath {
         const b = k.b;
-        const c = k.config;
-        const a = b.allocator;
 
         var sm = k.kbuild.enter(&k.kbuild.top, "scripts/mod");
         const headers = b.addWriteFiles();
@@ -1104,66 +1092,12 @@ const Kernel = struct {
         }, &.{}, &.{ headers.getDirectory(), k.src("scripts/mod") });
 
         const run = k.tool("modpost");
-        run.setName("MODPOST Module.symvers");
+        run.setName("MODPOST vmlinux.o");
         const dir = run.addOutputDirectoryArg2("modpost", .{});
         run.addArtifactArg2(exe, .{ .make_absolute = true });
         run.addFileArg2(vmlinux_o, .{ .make_absolute = true });
-        if (c.enabled("MODULES")) run.addArg("-M");
-        if (c.enabled("MODULE_SRCVERSION_ALL")) run.addArg("-a");
-        if (!c.enabled("SECTION_MISMATCH_WARN_ONLY")) run.addArg("-E");
-        if (c.enabled("MODULE_ALLOW_MISSING_NAMESPACE_IMPORTS")) run.addArg("-N");
-        run.addArg("--");
-
-        const objects = a.alloc(LazyPath, k.kbuild.tree.modules.items.len) catch @panic("OOM");
-        for (k.kbuild.tree.modules.items, objects) |module, *o| {
-            const name = b.fmt("{s}.o", .{std.fs.path.basename(module.name)});
-            if (module.composite) {
-                const link = k.lld(b.fmt("[M] {s}", .{module.name}), module.ld_flags);
-                link.addArgs(&.{ "-r", "-o" });
-                o.* = link.addOutputFileArg2(name, .{});
-                k.addObjects(link, module.parts, &.{images});
-                if (module.objtool.len > 0) o.* = k.runObjtool(module.objtool, o.*, name);
-            } else o.* = k.object(module.parts[0], &.{images});
-            run.addArg(b.fmt("{s}.o", .{module.name}));
-            run.addFileArg2(o.*, .{ .make_absolute = true });
-        }
-        return .{ .dir = dir, .symvers = dir.path(b, "Module.symvers"), .objects = objects };
-    }
-
-    fn linkModules(k: *Kernel, post: Modpost, install_dir: []const u8) void {
-        const b = k.b;
-        const a = b.allocator;
-        const install = b.getInstallStep();
-        const modules = k.kbuild.tree.modules.items;
-        if (modules.len == 0) return;
-
-        var scripts = k.kbuild.enter(&k.kbuild.top, "scripts");
-        const lds = k.linkerScript(&scripts, "scripts/module.lds", &.{&k.gen});
-        const common = k.kbuild.final(".module-common.o", true);
-        var common_o = k.clang("CC .module-common.o", common.flags, &.{"-c"}, .{ .tree = "scripts/module-common.c" }, "module-common.o", &.{&k.gen});
-        if (common.objtool.len > 0) common_o = k.runObjtool(common.objtool, common_o, "module-common.o");
-
-        var order: std.ArrayList(u8) = .empty;
-        for (modules, post.objects) |module, object_file| {
-            const base = std.fs.path.basename(module.name);
-            const mod_name = b.fmt("{s}.mod.o", .{base});
-            var mod_o = k.clang(b.fmt("CC [M] {s}.mod.o", .{module.name}), module.mod.flags, &.{"-c"}, .{
-                .generated = post.dir.path(b, b.fmt("{s}.mod.c", .{module.name})),
-            }, mod_name, &.{&k.gen});
-            if (module.mod.objtool.len > 0) mod_o = k.runObjtool(module.mod.objtool, mod_o, mod_name);
-
-            const link = k.lld(b.fmt("[M] {s}.ko", .{module.name}), &.{"-r"});
-            for ([_][]const u8{ "KBUILD_LDFLAGS", "KBUILD_LDFLAGS_MODULE", "LDFLAGS_MODULE" }) |v| link.addArgs(k.kbuild.top.words(v));
-            link.addArg("-T");
-            link.addFileArg(lds);
-            link.addArg("-o");
-            const ko = link.addOutputFileArg2(b.fmt("{s}.ko", .{base}), .{});
-            for ([_]LazyPath{ object_file, mod_o, common_o }) |o| link.addFileArg(o);
-            install.dependOn(&b.addInstallFile(ko, b.fmt("{s}/kernel/{s}.ko", .{ install_dir, module.name })).step);
-            order.print(a, "kernel/{s}.ko\n", .{module.name}) catch @panic("OOM");
-        }
-        install.dependOn(&b.addInstallFile(b.addWriteFiles().add("modules.order", order.items), b.fmt("{s}/modules.order", .{install_dir})).step);
-        install.dependOn(&b.addInstallFile(post.symvers, "boot/Module.symvers").step);
+        if (!k.config.enabled("SECTION_MISMATCH_WARN_ONLY")) run.addArg("-E");
+        return dir.path(b, ".vmlinux.export.c");
     }
 
     const File = desktop.File;
