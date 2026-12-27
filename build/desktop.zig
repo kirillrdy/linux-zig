@@ -282,7 +282,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         \\Categories=System;TerminalEmulator;
         \\
     );
-    const browser_desktop = assets.add("browser.desktop",
+    const browser_desktop = assets.add("browser-zig.desktop",
         \\[Desktop Entry]
         \\Type=Application
         \\Name=Browser
@@ -292,23 +292,8 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         \\Categories=Network;WebBrowser;
         \\
     );
-    const terminal_icon = assets.add("terminal.svg",
-        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-        \\  <rect x="4" y="8" width="56" height="48" rx="8" fill="#1e222a" stroke="#4c566a" stroke-width="2"/>
-        \\  <path d="M16 24l10 8-10 8" fill="none" stroke="#88c0d0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-        \\  <line x1="30" y1="40" x2="46" y2="40" stroke="#eceff4" stroke-width="4" stroke-linecap="round"/>
-        \\</svg>
-        \\
-    );
-    const browser_icon = assets.add("browser.svg",
-        \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-        \\  <circle cx="32" cy="32" r="26" fill="#2e5984" stroke="#88c0d0" stroke-width="2.5"/>
-        \\  <ellipse cx="32" cy="32" rx="12" ry="26" fill="none" stroke="#d8dee9" stroke-width="2.5"/>
-        \\  <line x1="6" y1="32" x2="58" y2="32" stroke="#d8dee9" stroke-width="2.5"/>
-        \\  <path d="M10 20h44M10 44h44" fill="none" stroke="#d8dee9" stroke-width="2"/>
-        \\</svg>
-        \\
-    );
+    const terminal_icon = b.path("build/terminal.svg");
+    const browser_icon = b.path("build/browser.svg");
 
     var list: std.ArrayList(File) = .empty;
     list.appendSlice(b.allocator, &.{
@@ -318,7 +303,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         .{ "/bin/browser", browser.getEmittedBin() },
         .{ "/usr/share/wallpaper.png", wallpaper },
         .{ "/usr/share/applications/terminal.desktop", terminal_desktop },
-        .{ "/usr/share/applications/browser.desktop", browser_desktop },
+        .{ "/usr/share/applications/browser-zig.desktop", browser_desktop },
         .{ "/usr/share/icons/hicolor/scalable/apps/terminal.svg", terminal_icon },
         .{ "/usr/share/icons/hicolor/scalable/apps/browser.svg", browser_icon },
         .{ "/etc/ssl/certs/ca-certificates.crt", ca_bundle },
