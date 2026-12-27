@@ -8,7 +8,7 @@ Linux 7.4 (`x86_64`) and a self-hosted live image built entirely with `zig build
 zig build             # kernel + modules -> zig-out/boot/, zig-out/lib/modules/
 zig build run         # build QEMU (or pass -Dqemu=...) and boot into shell
 zig build usb         # bootable UEFI USB image -> zig-out/usb.img
-zig build desktop     # static desktop-zig, dbus-broker, terminal, browser
+zig build desktop     # static desktop-zig, dbus-broker, terminal, browser, zvi
 zig build defconfig   # write .config (one is included); also olddefconfig/oldconfig/allnoconfig
 ```
 
@@ -16,7 +16,7 @@ Run `zig build --help` for options (`-Dqemu=`, `-Ddisplay=`, `-Dappend=`).
 
 ## Guest Environment
 
-Boots into a shell as `user` (UID 1000) with DHCP and `dbus-broker` running. Bundles static `desktop-zig` (software Vulkan), `terminal-zig`, `browser-zig`, `zig` 0.17.1, and `git` 2.98.0.
+Boots into a shell as `user` (UID 1000) with DHCP and `dbus-broker` running. Bundles static `desktop-zig` (software Vulkan), `terminal-zig`, `browser-zig`, `editor-zig` (`zvi`), `zig` 0.17.1, and `git` 2.98.0.
 
 - `desktop` — start the Wayland compositor (in QEMU, connect VNC to `127.0.0.1:5900`, or pass `-Dqemu=/path/to/qemu -Ddisplay=gtk`)
 - `sudo <cmd>` — privileged commands (`wifi`, `dhcp`, `mount`, `poweroff`, `reboot`)

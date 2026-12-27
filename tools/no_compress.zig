@@ -11,3 +11,8 @@ export fn __libelf_decompress_elf(_: ?*anyopaque, _: ?*usize, _: ?*usize) ?*anyo
     __libelf_seterrno(unknown_compression_type);
     return null;
 }
+
+export fn __libelf_decompress_elf_wrlock(_: ?*anyopaque, _: ?*usize, _: ?*usize) ?*anyopaque {
+    __libelf_seterrno(unknown_compression_type);
+    return null;
+}

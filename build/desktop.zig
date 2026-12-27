@@ -5,6 +5,8 @@ const LazyPath = Build.LazyPath;
 pub const File = struct { []const u8, LazyPath };
 pub const Symlink = struct { []const u8, []const u8 };
 
+const deps = @import("../build.zig.zon").dependencies;
+
 const ca_bundle_url = "https://curl.se/ca/cacert-2026-12-03.pem";
 const ca_bundle_sha256 = "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12";
 
@@ -69,6 +71,7 @@ pub const Bundle = struct {
     dbus: *Build.Step.Compile,
     terminal: *Build.Step.Compile,
     browser: *Build.Step.Compile,
+    editor: *Build.Step.Compile,
     files: []const File,
     symlinks: []const Symlink,
 };
@@ -81,6 +84,18 @@ fn depRoot(b: *Build, name: []const u8) LazyPath {
         }
     }
     std.debug.panic("missing dependency '{s}'", .{name});
+}
+
+/// The apps leave their icon out of `.paths`, so it is missing from the fetched
+/// package. Download it from the commit that build.zig.zon pins.
+fn fetchIcon(b: *Build, kbtool: *Build.Step.Compile, repo: []const u8, dep_url: []const u8, sha256: []const u8) LazyPath {
+    const commit = dep_url[std.mem.indexOfScalar(u8, dep_url, '#').? + 1 ..];
+    const cmd = b.addRunArtifact(kbtool);
+    cmd.setName(b.fmt("fetch {s}.svg", .{repo}));
+    cmd.addArg("fetch");
+    const icon = cmd.addOutputFileArg2(b.fmt("{s}.svg", .{repo}), .{});
+    cmd.addArgs(&.{ b.fmt("https://raw.githubusercontent.com/kirillrdy/{s}/{s}/{s}.svg", .{ repo, commit, repo }), sha256 });
+    return icon;
 }
 
 pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compile) Bundle {
@@ -254,6 +269,11 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         .optimize = .fast,
     }).artifact("browser");
 
+    const editor = b.dependency("editor_zig", .{
+        .target = target,
+        .optimize = .fast,
+    }).artifact("zvi");
+
     const wallpaper_gen = b.addExecutable(.{
         .name = "wallpaper",
         .root_module = b.createModule(.{
@@ -292,8 +312,20 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         \\Categories=Network;WebBrowser;
         \\
     );
-    const terminal_icon = b.path("build/terminal.svg");
-    const browser_icon = b.path("build/browser.svg");
+    const editor_desktop = assets.add("zvi.desktop",
+        \\[Desktop Entry]
+        \\Type=Application
+        \\Name=Editor
+        \\Comment=Edit text files
+        \\Exec=/bin/zvi --gui %f
+        \\Icon=editor
+        \\Categories=Utility;TextEditor;
+        \\MimeType=text/plain;
+        \\
+    );
+    const terminal_icon = fetchIcon(b, kbtool, "terminal-zig", deps.terminal_zig.url, "b9d399e80824252616bab33965d58724b082219b69a5c1b28ba6a38d079db3b1");
+    const browser_icon = fetchIcon(b, kbtool, "browser-zig", deps.browser_zig.url, "612508e5a9d926e7b92b6675884b1c6776156c483dabb7198bec9acd47f99be2");
+    const editor_icon = fetchIcon(b, kbtool, "editor-zig", deps.editor_zig.url, "25d0faaccb30f71bf302a08b81586d679871cc9d0013ae734e03218027754f78");
 
     var list: std.ArrayList(File) = .empty;
     list.appendSlice(b.allocator, &.{
@@ -301,11 +333,14 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         .{ "/bin/dbus-broker", dbus_broker.getEmittedBin() },
         .{ "/bin/terminal", terminal.getEmittedBin() },
         .{ "/bin/browser", browser.getEmittedBin() },
+        .{ "/bin/zvi", editor.getEmittedBin() },
         .{ "/usr/share/wallpaper.png", wallpaper },
         .{ "/usr/share/applications/terminal.desktop", terminal_desktop },
         .{ "/usr/share/applications/browser-zig.desktop", browser_desktop },
+        .{ "/usr/share/applications/zvi.desktop", editor_desktop },
         .{ "/usr/share/icons/hicolor/scalable/apps/terminal.svg", terminal_icon },
         .{ "/usr/share/icons/hicolor/scalable/apps/browser.svg", browser_icon },
+        .{ "/usr/share/icons/hicolor/scalable/apps/editor.svg", editor_icon },
         .{ "/etc/ssl/certs/ca-certificates.crt", ca_bundle },
     }) catch @panic("OOM");
     for (font_files) |f| list.append(b.allocator, .{ f[1], fonts.path(f[0]) }) catch @panic("OOM");
@@ -318,7 +353,6 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
 
     const symlinks = b.allocator.dupe(Symlink, &.{
         .{ "/bin/sh", "/init" },
-        .{ "/bin/ghostty", "/bin/terminal" },
     }) catch @panic("OOM");
 
     return .{
@@ -326,6 +360,7 @@ pub fn build(b: *Build, target: Build.ResolvedTarget, kbtool: *Build.Step.Compil
         .dbus = dbus_broker,
         .terminal = terminal,
         .browser = browser,
+        .editor = editor,
         .files = list.items,
         .symlinks = symlinks,
     };

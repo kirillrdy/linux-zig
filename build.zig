@@ -357,7 +357,7 @@ const Kernel = struct {
         _ = config.add("config.h",
             \\#define PACKAGE "elfutils"
             \\#define PACKAGE_NAME "elfutils"
-            \\#define PACKAGE_VERSION "0.195"
+            \\#define PACKAGE_VERSION "0.197"
             \\#define HAVE_VISIBILITY 1
             \\#define HAVE_FALLTHROUGH 1
             \\#define HAVE_MREMAP 1
@@ -1186,8 +1186,8 @@ const Kernel = struct {
 
     fn addDesktopStep(k: *Kernel, bundle: desktop.Bundle) void {
         const b = k.b;
-        const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal and browser into zig-out/bin");
-        for ([_]*Build.Step.Compile{ bundle.exe, bundle.dbus, bundle.terminal, bundle.browser }) |art|
+        const step = b.step("desktop", "Build static desktop-zig, dbus-broker, terminal, browser and zvi into zig-out/bin");
+        for ([_]*Build.Step.Compile{ bundle.exe, bundle.dbus, bundle.terminal, bundle.browser, bundle.editor }) |art|
             step.dependOn(&b.addInstallArtifact(art, .{}).step);
     }
 

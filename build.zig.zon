@@ -9,8 +9,8 @@
             .hash = "N-V-__8AAOrUBWQM3Jm--pclvLDxLt3_EGapVCfqAyo9twe-",
         },
         .elfutils = .{
-            .url = "git+https://sourceware.org/git/elfutils.git?ref=elfutils-0.195#302252356da5475670ac5b10dadd091c59689425",
-            .hash = "N-V-__8AAITBKgHn9V6Yrny_YYYx50hPNxPxriP6n8u6JCjl",
+            .url = "git+https://sourceware.org/git/elfutils.git?ref=elfutils-0.197#d1e04729ece4d4fa4097a83dbbad541edaf149f7",
+            .hash = "N-V-__8AAMZhNQFRRq98ZbqIoLBh-WItE4iTaI9dLAErN6bx",
         },
         .wpa_supplicant = .{
             .url = "https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz",
@@ -21,8 +21,8 @@
             .hash = "N-V-__8AANrZWQAe7eFJljRUDELQPijmFXYyqFeK3c04q8Nd",
         },
         .desktop_zig = .{
-            .url = "https://github.com/kirillrdy/desktop-zig/archive/86dd911078452cf3fc809300cad57f6a79dadc6b.tar.gz",
-            .hash = "N-V-__8AAPW2JwCFLEunZniz1abO5sJu_0HE01jxc3gAM_tm",
+            .url = "https://github.com/kirillrdy/desktop-zig/archive/bafc8584b10b1f6dfc028055dfaa9216e0a5506b.tar.gz",
+            .hash = "N-V-__8AABm7JwD7Vot5O0dF3m5ohnWR1PvUsQGf1mK573Xp",
         },
         .wayland = .{
             .url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
@@ -37,32 +37,36 @@
             .hash = "N-V-__8AABKyAQBpXwR9RQNLts35yERFRfaiIYhQV8IqjEW5",
         },
         .libxkbcommon = .{
-            .url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.8.1.tar.gz",
-            .hash = "N-V-__8AALWUVgCgUm0cC7S-oir8qQRxeye-5szD68eO0jFa",
+            .url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz",
+            .hash = "N-V-__8AAI1mbQAtzwFVr_mkDHDkE-Q3WTMoBGbc5FHpeEFi",
         },
         .vulkan_headers = .{
-            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.309.tar.gz",
-            .hash = "N-V-__8AAPzz4AHlh4uxSRPYF16YYiktAY5ZbN3H69vXPDIC",
+            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.372.tar.gz",
+            .hash = "N-V-__8AANQijAIBk0X9h300aGBfLjcmT7qddqrSulY18wfQ",
         },
         .adwaita_fonts = .{
-            .url = "https://download.gnome.org/sources/adwaita-fonts/49/adwaita-fonts-49.0.tar.xz",
-            .hash = "N-V-__8AALqQdQCDjhbd5h6ifX7PAPULxdYJ-L-to2jMu_we",
+            .url = "https://download.gnome.org/sources/adwaita-fonts/51/adwaita-fonts-51.0.tar.xz",
+            .hash = "N-V-__8AAFd2dgC5WoX2exL4b3WwxkbJWSOR0B2ojwXArCiV",
         },
         .adwaita_icons = .{
-            .url = "https://download.gnome.org/sources/adwaita-icon-theme/49/adwaita-icon-theme-49.0.tar.xz",
-            .hash = "N-V-__8AAIXppgFfE8pqfQx9Tezk6mgO8lpt2MSG2X9GVSy7",
+            .url = "https://download.gnome.org/sources/adwaita-icon-theme/51/adwaita-icon-theme-51.0.tar.xz",
+            .hash = "N-V-__8AALMApAGSxrY_8Wyk3Arxqav5FjASwU6WbrH9gD9T",
         },
         .liberation_fonts = .{
             .url = "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
             .hash = "N-V-__8AAJ2zQgClfH6xXskc5AbOSJORHz42XpIzT7AgZ9IG",
         },
         .terminal_zig = .{
-            .url = "git+https://github.com/kirillrdy/terminal-zig.git#6aa20e60cc917a89ed4120f990b367b120de5d3e",
+            .url = "git+https://github.com/kirillrdy/terminal-zig.git#f433002888d59646a025efcb5848477f61dd775e",
             .hash = "terminal-0.1.0-k_XgDjFrBQD0EYwPn9N9DTKZV5F0WS0UcZVUM8ByRkhH",
         },
         .browser_zig = .{
-            .url = "git+https://github.com/kirillrdy/browser-zig.git#cdf7347dde175f9e00bb2a4e02f9af95c2949382",
+            .url = "git+https://github.com/kirillrdy/browser-zig.git#49b0fc1b2979d9f6b018df69198d952e7d4e8c4d",
             .hash = "browser-0.1.0-9yyRCAP3OwBKFxzS5lff-bjmvwH5-EOHmg_6ViYZbGzr",
+        },
+        .editor_zig = .{
+            .url = "git+https://github.com/kirillrdy/editor-zig.git#fcf3e1abe9c65b35f4fb3497ad5e4f7641293a45",
+            .hash = "zvi-0.1.0-kj2rDEodBwDoIvrjfFFhikWJ74rtw8a70HJZx7HaZ-Xr",
         },
         .zig_linux = .{
             .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
